@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.0 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.0.1 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -44,7 +44,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.0
+1.0.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -117,7 +117,7 @@ android {
 }
 
 dependencies {
-    implementation("com.github.teamnewpipe.NewPipeExtractor:extractor:$extractor")
+    implementation("com.github.teamnewpipe:NewPipeExtractor:$extractor")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
