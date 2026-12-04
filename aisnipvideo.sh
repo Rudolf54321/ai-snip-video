@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.0.1 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.1 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,11 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## AI Snip Video 1.1
+
+- ⟳ **Weitere Videos laden:** Suche und Kanäle seitenweise.
+- 🎞 **Ähnliche Videos** zu einem Video, **Kanal-Videos** (neueste zuerst) und **Suchvorschläge** beim Tippen – für das neue Video-Overlay und den kommenden Videos-Reiter in AI Snip.
+
 ## AI Snip Video 1.0 – Das Modul
 
 - ▶ **Werbefreie YouTube-Videos für AI Snip:** Das Modul holt nur die Videoadressen – Werbung wird gar nicht erst geladen. Abgespielt wird in AI Snip (Playlist, Hintergrund, SponsorBlock).
@@ -44,7 +49,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.0.1
+1.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -594,6 +599,10 @@ import android.os.Bundle
  *  - "suche"   arg=Text  → Treffer (extras: "max")
  *  - "streams" arg=URL   → Videoadressen, Ton, Untertitel, Kapitel
  *  - "test"              → Selbsttest mit einem Test-Video
+ *  - "weiter"  arg=Merkmal → nächste Seite (Suche/Kanal) – ab API 2
+ *  - "aehnlich" arg=URL   → ähnliche Videos – ab API 2
+ *  - "kanal"   arg=URL    → neueste Videos eines Kanals – ab API 2
+ *  - "vorschlaege" arg=Text → Suchvorschläge – ab API 2
  *  - "mobil"   arg=an/aus → Stufe 1 (Mobilfunk bei Sperre) schalten
  *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
@@ -609,6 +618,10 @@ class Schnittstelle : ContentProvider() {
                 "suche" -> Werk.suche(arg.orEmpty(), (extras?.getInt("max", 20) ?: 20).coerceIn(1, 50))
                 "streams" -> Werk.streams(arg.orEmpty())
                 "test" -> Werk.test()
+                "weiter" -> Werk.weiter(arg.orEmpty())
+                "aehnlich" -> Werk.aehnlich(arg.orEmpty())
+                "kanal" -> Werk.kanal(arg.orEmpty())
+                "vorschlaege" -> Werk.vorschlaege(arg.orEmpty())
                 "mobil" -> {
                     Konto.mobilVersuch = arg == "an"
                     Werk.info()
@@ -887,7 +900,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 1
+    const val API = 2
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -996,13 +1009,9 @@ object Werk {
     }
 
     // ---------- Suche ----------
-    fun suche(anfrage: String, max: Int): JSONObject {
-        val (info, netz, konto) = mitStufen {
-            val qh = ServiceList.YouTube.searchQHFactory.fromQuery(anfrage, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
-            SearchInfo.getInfo(ServiceList.YouTube, qh)
-        }
+    private fun trefferJson(l: List<StreamInfoItem>): JSONArray {
         val treffer = JSONArray()
-        info.relatedItems.filterIsInstance<StreamInfoItem>().take(max).forEach { i ->
+        l.forEach { i ->
             treffer.put(
                 JSONObject()
                     .put("url", i.url).put("titel", i.name ?: "").put("kanal", i.uploaderName ?: "")
@@ -1012,7 +1021,86 @@ object Werk {
                     .put("aufrufe", i.viewCount).put("geprueft", i.isUploaderVerified)
             )
         }
-        return JSONObject().put("ok", true).put("api", API).put("treffer", treffer).put("netz", netz).put("konto", konto)
+        return treffer
+    }
+
+    /** Fortsetzung (nächste Seite) als undurchsichtiges Merkmal für AI Snip */
+    private fun merkmal(art: String, wert: String, page: org.schabi.newpipe.extractor.Page?): String {
+        if (page == null) return ""
+        val b = java.io.ByteArrayOutputStream()
+        java.io.ObjectOutputStream(b).use { it.writeObject(page) }
+        val j = JSONObject().put("art", art).put("wert", wert).put("page", android.util.Base64.encodeToString(b.toByteArray(), android.util.Base64.NO_WRAP))
+        return android.util.Base64.encodeToString(j.toString().toByteArray(), android.util.Base64.NO_WRAP)
+    }
+
+    private fun suchHandler(anfrage: String) =
+        ServiceList.YouTube.searchQHFactory.fromQuery(anfrage, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
+
+    fun suche(anfrage: String, max: Int): JSONObject {
+        val (info, netz, konto) = mitStufen { SearchInfo.getInfo(ServiceList.YouTube, suchHandler(anfrage)) }
+        return JSONObject().put("ok", true).put("api", API)
+            .put("treffer", trefferJson(info.relatedItems.filterIsInstance<StreamInfoItem>().take(max)))
+            .put("weiter", merkmal("suche", anfrage, info.nextPage))
+            .put("netz", netz).put("konto", konto)
+    }
+
+    /** Nächste Seite einer Suche oder eines Kanals ([token] aus „weiter“) */
+    fun weiter(token: String): JSONObject {
+        val j = JSONObject(String(android.util.Base64.decode(token, android.util.Base64.NO_WRAP)))
+        val page = java.io.ObjectInputStream(java.io.ByteArrayInputStream(android.util.Base64.decode(j.getString("page"), android.util.Base64.NO_WRAP)))
+            .use { it.readObject() } as org.schabi.newpipe.extractor.Page
+        val art = j.optString("art")
+        val wert = j.optString("wert")
+        val (seite, netz, konto) = mitStufen {
+            if (art == "kanal") {
+                org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo.getMoreItems(ServiceList.YouTube, kanalTab(wert), page)
+            } else SearchInfo.getMoreItems(ServiceList.YouTube, suchHandler(wert), page)
+        }
+        return JSONObject().put("ok", true).put("api", API)
+            .put("treffer", trefferJson(seite.items.filterIsInstance<StreamInfoItem>()))
+            .put("weiter", merkmal(art, wert, seite.nextPage))
+            .put("netz", netz).put("konto", konto)
+    }
+
+    /** Ähnliche Videos (YouTube-Vorschläge zu einem Video) */
+    fun aehnlich(url: String): JSONObject {
+        val (info, netz, konto) = mitStufen { StreamInfo.getInfo(ServiceList.YouTube, url) }
+        return JSONObject().put("ok", true).put("api", API)
+            .put("treffer", trefferJson(info.relatedItems.filterIsInstance<StreamInfoItem>()))
+            .put("netz", netz).put("konto", konto)
+    }
+
+    private fun kanalTab(kanalUrl: String): org.schabi.newpipe.extractor.linkhandler.ListLinkHandler {
+        val info = org.schabi.newpipe.extractor.channel.ChannelInfo.getInfo(ServiceList.YouTube, kanalUrl)
+        return info.tabs.firstOrNull { it.contentFilters.contains(org.schabi.newpipe.extractor.channel.tabs.ChannelTabs.VIDEOS) }
+            ?: info.tabs.first()
+    }
+
+    /** Neueste Videos eines Kanals (+ Name, Bild, Abonnenten) */
+    fun kanal(kanalUrl: String): JSONObject {
+        val (paar, netz, konto) = mitStufen {
+            val info = org.schabi.newpipe.extractor.channel.ChannelInfo.getInfo(ServiceList.YouTube, kanalUrl)
+            val tab = info.tabs.firstOrNull { it.contentFilters.contains(org.schabi.newpipe.extractor.channel.tabs.ChannelTabs.VIDEOS) }
+                ?: info.tabs.first()
+            info to org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo.getInfo(ServiceList.YouTube, tab)
+        }
+        val (info, tab) = paar
+        return JSONObject().put("ok", true).put("api", API)
+            .put("name", info.name ?: "").put("bild", bild(info.avatars)).put("abonnenten", info.subscriberCount)
+            .put("id", info.id ?: "").put("url", info.url ?: kanalUrl)
+            .put("treffer", trefferJson(tab.relatedItems.filterIsInstance<StreamInfoItem>()))
+            .put("weiter", merkmal("kanal", kanalUrl, tab.nextPage))
+            .put("netz", netz).put("konto", konto)
+    }
+
+    /** Suchvorschläge beim Tippen */
+    fun vorschlaege(text: String): JSONObject {
+        val l = try {
+            ServiceList.YouTube.suggestionExtractor.suggestionList(text)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return JSONObject().put("ok", true).put("api", API).put("vorschlaege", JSONArray(l.take(10)))
     }
 
     // ---------- Videoadressen ----------
