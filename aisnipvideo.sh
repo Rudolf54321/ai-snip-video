@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.2 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.3 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,12 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## AI Snip Video 1.3
+
+- 💬 **Kommentare** mit Antworten, angepinnten Kommentaren und ❤ des Kanals – für Zusammenfassung und Fragen in AI Snip.
+- 🔴 **Live-Chat mitlesen** (ohne Konto) – live und als Aufzeichnung vergangener Livestreams.
+- 📖 Beschreibung und Likes eines Videos.
+
 ## AI Snip Video 1.2
 
 - 🗣 Kostenlose Microsoft-Stimmen in AI Snip gehen wieder: Microsoft verlangt seit Oktober 2026 ein neues Zugangsmerkmal (Sec-MS-GEC v2). Das Modul berechnet es – portiert aus rany2/edge-tts (LGPL-3.0).
@@ -53,7 +59,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.2
+1.3
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -320,6 +326,151 @@ class Anmelden : ComponentActivity() {
         CookieManager.getInstance().flush()
         web.destroy()
         super.onDestroy()
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/Chat.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/Chat.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip.video
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.schabi.newpipe.extractor.NewPipe
+
+/**
+ * 💬 Live-Chat von YouTube mitlesen (ohne Konto) – auch die Chat-Aufzeichnung vergangener Livestreams.
+ * Ablauf: Videoseite laden → Chat-Merkmal suchen → über YouTubes eigene Schnittstelle (youtubei) Nachrichten abholen.
+ * Nur lesen, nichts senden.
+ */
+object Chat {
+    private val KOPF = mapOf(
+        "Accept-Language" to listOf("de-DE,de;q=0.9,en;q=0.7"),
+        "Cookie" to listOf("SOCS=CAI; CONSENT=PENDING+999")
+    )
+
+    private fun videoId(url: String) = Regex("(?:v=|youtu\\.be/|shorts/|live/|embed/)([\\w-]{11})").find(url)?.groupValues?.get(1)
+
+    /** arg (JSON): {url} = beginnen · {weiter, replay, ms, version, key} = nächste Nachrichten */
+    fun rufe(arg: String): JSONObject {
+        val a = JSONObject(arg)
+        return if (a.optString("weiter").isBlank()) beginnen(a.optString("url")) else holen(a)
+    }
+
+    private fun beginnen(url: String): JSONObject {
+        val id = videoId(url) ?: throw Werk.Fehler("unbekannt", "Keine Video-Adresse")
+        val antwort = NewPipe.getDownloader().get("https://www.youtube.com/watch?v=$id&hl=de&gl=DE", KOPF)
+        val seite = antwort.responseBody() ?: ""
+        val i = seite.indexOf("\"liveChatRenderer\"")
+        if (i < 0) return JSONObject().put("ok", true).put("verfuegbar", false)
+        val stueck = seite.substring(i, minOf(seite.length, i + 20_000))
+        val weiter = Regex("\"reloadContinuationData\":\\{\"continuation\":\"([^\"]+)\"").find(stueck)?.groupValues?.get(1)
+            ?: Regex("\"continuation\":\"([^\"]+)\"").find(stueck)?.groupValues?.get(1)
+            ?: return JSONObject().put("ok", true).put("verfuegbar", false)
+        val replay = stueck.contains("\"isReplay\":true")
+        val version = Regex("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"").find(seite)?.groupValues?.get(1) ?: "2.20251201.00.00"
+        val key = Regex("\"INNERTUBE_API_KEY\":\"([^\"]+)\"").find(seite)?.groupValues?.get(1).orEmpty()
+        val erste = holen(JSONObject().put("weiter", weiter).put("replay", replay).put("ms", 0).put("version", version).put("key", key))
+        return erste.put("verfuegbar", true).put("replay", replay).put("version", version).put("key", key)
+    }
+
+    private fun holen(a: JSONObject): JSONObject {
+        val replay = a.optBoolean("replay")
+        val version = a.optString("version").ifBlank { "2.20251201.00.00" }
+        val key = a.optString("key")
+        val koerper = JSONObject()
+            .put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", version).put("hl", "de").put("gl", "DE")))
+            .put("continuation", a.optString("weiter"))
+        if (replay) koerper.put("currentPlayerState", JSONObject().put("playerOffsetMs", a.optLong("ms").toString()))
+        val ziel = "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat" + (if (replay) "_replay" else "") +
+            "?prettyPrint=false" + (if (key.isNotBlank()) "&key=$key" else "")
+        val kopf = KOPF + mapOf(
+            "Content-Type" to listOf("application/json"),
+            "Origin" to listOf("https://www.youtube.com"),
+            "X-YouTube-Client-Name" to listOf("1"),
+            "X-YouTube-Client-Version" to listOf(version)
+        )
+        val antwort = NewPipe.getDownloader().post(ziel, kopf, koerper.toString().toByteArray())
+        if (antwort.responseCode() >= 400) throw Werk.Fehler("netz", "Live-Chat nicht erreichbar (HTTP ${antwort.responseCode()})")
+        val j = JSONObject(antwort.responseBody() ?: "{}")
+        val chat = j.optJSONObject("continuationContents")?.optJSONObject("liveChatContinuation")
+            ?: return JSONObject().put("ok", true).put("nachrichten", JSONArray()).put("weiter", "").put("ende", true)
+        val liste = JSONArray()
+        val aktionen = chat.optJSONArray("actions") ?: JSONArray()
+        for (n in 0 until aktionen.length()) {
+            val x = aktionen.getJSONObject(n)
+            val wieder = x.optJSONObject("replayChatItemAction")
+            if (wieder != null) {
+                val versatz = wieder.optString("videoOffsetTimeMsec").toLongOrNull() ?: 0L
+                val innen = wieder.optJSONArray("actions") ?: continue
+                for (m in 0 until innen.length()) nachricht(innen.getJSONObject(m), versatz)?.let { liste.put(it) }
+            } else nachricht(x, -1L)?.let { liste.put(it) }
+        }
+        var naechste = ""
+        var warte = 5_000L
+        val c = chat.optJSONArray("continuations")
+        if (c != null && c.length() > 0) {
+            val o = c.getJSONObject(0)
+            for (k in listOf("invalidationContinuationData", "timedContinuationData", "liveChatReplayContinuationData", "reloadContinuationData")) {
+                val d = o.optJSONObject(k) ?: continue
+                naechste = d.optString("continuation")
+                warte = d.optLong("timeoutMs", warte)
+                break
+            }
+        }
+        return JSONObject().put("ok", true).put("api", Werk.API).put("nachrichten", liste).put("weiter", naechste)
+            .put("warte", warte.coerceIn(1_000L, 20_000L)).put("ende", naechste.isBlank())
+    }
+
+    private fun text(o: JSONObject?): String {
+        if (o == null) return ""
+        o.optString("simpleText").takeIf { it.isNotBlank() }?.let { return it }
+        val runs = o.optJSONArray("runs") ?: return ""
+        val b = StringBuilder()
+        for (i in 0 until runs.length()) {
+            val r = runs.getJSONObject(i)
+            when {
+                r.has("text") -> b.append(r.optString("text"))
+                r.has("emoji") -> {
+                    val e = r.getJSONObject("emoji")
+                    val kurz = e.optJSONArray("shortcuts")?.optString(0).orEmpty()
+                    b.append(if (e.optBoolean("isCustomEmoji")) kurz else e.optString("emojiId").ifBlank { kurz })
+                }
+            }
+        }
+        return b.toString()
+    }
+
+    private fun nachricht(aktion: JSONObject, versatz: Long): JSONObject? {
+        val item = aktion.optJSONObject("addChatItemAction")?.optJSONObject("item") ?: return null
+        val r = item.optJSONObject("liveChatTextMessageRenderer")
+            ?: item.optJSONObject("liveChatPaidMessageRenderer")
+            ?: return null
+        val inhalt = text(r.optJSONObject("message"))
+        val betrag = r.optJSONObject("purchaseAmountText")?.optString("simpleText").orEmpty()
+        if (inhalt.isBlank() && betrag.isBlank()) return null
+        var besitzer = false
+        var mod = false
+        var mitglied = false
+        val abzeichen = r.optJSONArray("authorBadges") ?: JSONArray()
+        for (i in 0 until abzeichen.length()) {
+            val b = abzeichen.getJSONObject(i).optJSONObject("liveChatAuthorBadgeRenderer") ?: continue
+            when (b.optJSONObject("icon")?.optString("iconType")) {
+                "OWNER" -> besitzer = true
+                "MODERATOR" -> mod = true
+                else -> if (b.has("customThumbnail")) mitglied = true
+            }
+        }
+        val bild = r.optJSONObject("authorPhoto")?.optJSONArray("thumbnails")?.let { t -> if (t.length() > 0) t.getJSONObject(t.length() - 1).optString("url") else "" }.orEmpty()
+        return JSONObject()
+            .put("id", r.optString("id"))
+            .put("autor", text(r.optJSONObject("authorName")))
+            .put("bild", bild)
+            .put("text", inhalt)
+            .put("betrag", betrag)
+            .put("zeit", (r.optString("timestampUsec").toLongOrNull() ?: 0L) / 1000)
+            .put("versatz", versatz)
+            .put("besitzer", besitzer).put("mod", mod).put("mitglied", mitglied)
     }
 }
 AISNIP_EOF
@@ -809,6 +960,8 @@ import android.os.Bundle
  *  - "aehnlich" arg=URL   → ähnliche Videos – ab API 2
  *  - "kanal"   arg=URL    → neueste Videos eines Kanals – ab API 2
  *  - "vorschlaege" arg=Text → Suchvorschläge – ab API 2
+ *  - "kommentare" arg=URL → erste Seite Kommentare (+ "weiter"; Antworten je Kommentar über "weiter") – ab 1.3
+ *  - "chat"    arg=JSON   → Live-Chat mitlesen ({url} beginnen, dann {weiter, replay, ms, …}) – ab 1.3
  *  - "edge"    arg=Unix-Sekunden → Sec-MS-GEC v2 für die kostenlosen Microsoft-Stimmen – ab 1.2
  *  - "mobil"   arg=an/aus → Stufe 1 (Mobilfunk bei Sperre) schalten
  *
@@ -829,6 +982,9 @@ class Schnittstelle : ContentProvider() {
                 "aehnlich" -> Werk.aehnlich(arg.orEmpty())
                 "kanal" -> Werk.kanal(arg.orEmpty())
                 "vorschlaege" -> Werk.vorschlaege(arg.orEmpty())
+                // 1.3: Kommentare (weitere Seiten/Antworten über "weiter") und Live-Chat
+                "kommentare" -> Werk.kommentare(arg.orEmpty())
+                "chat" -> Chat.rufe(arg ?: "{}")
                 // 1.2: Zugangsmerkmal für die kostenlosen Microsoft-Stimmen (arg = Unix-Sekunden)
                 "edge" -> org.json.JSONObject().put("ok", true)
                     .put("gec", EdgeSchluessel.v2(arg?.toDoubleOrNull() ?: (System.currentTimeMillis() / 1000.0)))
@@ -1111,7 +1267,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 2
+    const val API = 3
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -1262,6 +1418,16 @@ object Werk {
             .use { it.readObject() } as org.schabi.newpipe.extractor.Page
         val art = j.optString("art")
         val wert = j.optString("wert")
+        // 💬 Weitere Kommentare / Antworten auf einen Kommentar
+        if (art == "kommentare" || art == "antworten") {
+            val (s, netz, konto) = mitStufen {
+                org.schabi.newpipe.extractor.comments.CommentsInfo.getMoreItems(ServiceList.YouTube, wert, page)
+            }
+            return JSONObject().put("ok", true).put("api", API)
+                .put("kommentare", kommentarJson(wert, s.items))
+                .put("weiter", merkmal(art, wert, s.nextPage))
+                .put("netz", netz).put("konto", konto)
+        }
         val (seite, netz, konto) = mitStufen {
             if (art == "kanal") {
                 org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo.getMoreItems(ServiceList.YouTube, kanalTab(wert), page)
@@ -1274,6 +1440,49 @@ object Werk {
     }
 
     /** Ähnliche Videos (YouTube-Vorschläge zu einem Video) */
+    /** 💬 Kommentare (Top zuerst) – erste Seite mit Gesamtzahl */
+    fun kommentare(url: String): JSONObject {
+        val (info, netz, konto) = mitStufen { org.schabi.newpipe.extractor.comments.CommentsInfo.getInfo(ServiceList.YouTube, url) }
+        val gesamt = try {
+            (info.javaClass.getMethod("getCommentsCount").invoke(info) as? Number)?.toLong() ?: -1L
+        } catch (_: Exception) {
+            -1L
+        }
+        return JSONObject().put("ok", true).put("api", API)
+            .put("kommentare", kommentarJson(url, info.relatedItems))
+            .put("weiter", merkmal("kommentare", url, info.nextPage))
+            .put("gesamt", gesamt)
+            .put("aus", info.isCommentsDisabled)
+            .put("netz", netz).put("konto", konto)
+    }
+
+    private fun htmlText(s: String): String = if (!s.contains('<') && !s.contains('&')) s else
+        android.text.Html.fromHtml(s.replace("\n", "<br>"), android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+
+    private fun kommentarJson(url: String, l: List<org.schabi.newpipe.extractor.comments.CommentsInfoItem>): JSONArray {
+        val a = JSONArray()
+        l.forEach { k ->
+            val o = JSONObject()
+                .put("id", k.commentId ?: "")
+                .put("autor", k.uploaderName ?: "")
+                .put("bild", bild(k.uploaderAvatars))
+                .put("text", htmlText(k.commentText?.content ?: ""))
+                .put("likes", k.likeCount)
+                .put("wann", k.textualUploadDate ?: "")
+                .put("angepinnt", k.isPinned)
+                .put("herz", k.isHeartedByUploader)
+                .put("besitzer", k.isChannelOwner)
+                .put("antwortenZahl", k.replyCount)
+                .put("antworten", merkmal("antworten", url, k.replies))
+            try {
+                o.put("datum", k.uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli() ?: 0L)
+            } catch (_: Exception) {
+            }
+            a.put(o)
+        }
+        return a
+    }
+
     fun aehnlich(url: String): JSONObject {
         val (info, netz, konto) = mitStufen { StreamInfo.getInfo(ServiceList.YouTube, url) }
         return JSONObject().put("ok", true).put("api", API)
@@ -1323,6 +1532,8 @@ object Werk {
             .put("kanalUrl", info.uploaderUrl ?: "").put("dauer", dauer).put("bild", bild(info.thumbnails))
             .put("live", info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM)
             .put("aufrufe", info.viewCount)
+            .put("likes", info.likeCount)
+            .put("beschreibung", htmlText(info.description?.content ?: ""))
             .put("hls", info.hlsUrl ?: "").put("dash", info.dashMpdUrl ?: "")
             .put("netz", netz).put("konto", konto)
             // Kopfzeilen, die der Player beim Abspielen schicken sollte
