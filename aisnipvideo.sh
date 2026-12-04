@@ -8,7 +8,8 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## 1.2
+## AI Snip Video 1.2
+
 - 🗣 Kostenlose Microsoft-Stimmen in AI Snip gehen wieder: Microsoft verlangt seit Oktober 2026 ein neues Zugangsmerkmal (Sec-MS-GEC v2). Das Modul berechnet es – portiert aus rany2/edge-tts (LGPL-3.0).
 
 ## AI Snip Video 1.1
