@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.3 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.4 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## AI Snip Video 1.4
+
+- 🖼 **Vorschaubilder für die Zeitleiste:** Beim Ziehen durch das Video zeigt AI Snip ein kleines Bild der Stelle – aus YouTubes eigenen Storyboards.
+
 ## AI Snip Video 1.3
 
 - 💬 **Kommentare** mit Antworten, angepinnten Kommentaren und ❤ des Kanals – für Zusammenfassung und Fragen in AI Snip.
@@ -59,7 +63,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.3
+1.4
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1267,7 +1271,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 3
+    const val API = 4
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -1583,6 +1587,19 @@ object Werk {
             )
         }
         o.put("untertitel", ut)
+
+        // 1.4: Vorschaubilder für die Zeitleiste (Storyboards – kleine Bilder, die YouTube selbst nutzt)
+        val sb = JSONArray()
+        try {
+            info.previewFrames.forEach { f ->
+                if (f.urls.isNotEmpty() && f.frameWidth > 0) sb.put(
+                    JSONObject().put("urls", JSONArray(f.urls)).put("w", f.frameWidth).put("h", f.frameHeight)
+                        .put("x", f.framesPerPageX).put("y", f.framesPerPageY).put("anzahl", f.totalCount).put("dauer", f.durationPerFrame)
+                )
+            }
+        } catch (_: Exception) {
+        }
+        o.put("storyboards", sb)
 
         // Kapitel
         val kap = JSONArray()
