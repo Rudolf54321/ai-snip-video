@@ -1,1 +1,57 @@
+name: AI Snip Video bauen
 
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Projekt erzeugen
+        run: bash aisnipvideo.sh
+
+      - name: Schluessel einsetzen
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > aisnipvideo/release.jks
+          else
+            echo "::warning::SIGNING_KEY fehlt - das Modul passt dann nicht zu AI Snip"
+          fi
+
+      - name: APK bauen
+        working-directory: aisnipvideo
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: APK veroeffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(cat aisnipvideo/VERSION)
+          N=${{ github.run_number }}
+          cp aisnipvideo/app/build/outputs/apk/release/app-release.apk "AI-Snip-Video-$V.apk"
+          : > notes.md
+          if [ -f aisnipvideo/NEUES.md ]; then cat aisnipvideo/NEUES.md >> notes.md; else echo "AI Snip Video $V" >> notes.md; fi
+          printf '\n\nDatei AI-Snip-Video-%s.apk herunterladen und installieren (oder bequem aus AI Snip heraus).\n' "$V" >> notes.md
+          gh release create "v$V.$N" "AI-Snip-Video-$V.apk" \
+            --title "AI Snip Video $V (Build $N)" \
+            --notes-file notes.md
