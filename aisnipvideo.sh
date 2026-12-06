@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.4 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.5 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip Video 1.5 – Live-Chat ehrlicher
+
+- 🔴 **Grund statt Raten:** Fehlt der Chat, meldet das Modul den konkreten Grund (z. B. fehlende Chat-Daten mit Antwortcode), statt „vom Kanal abgeschaltet“ zu raten.
+
 ## AI Snip Video 1.4
 
 - 🖼 **Vorschaubilder für die Zeitleiste:** Beim Ziehen durch das Video zeigt AI Snip ein kleines Bild der Stelle – aus YouTubes eigenen Storyboards.
@@ -63,7 +67,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.4
+1.5
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -366,11 +370,14 @@ object Chat {
         val antwort = NewPipe.getDownloader().get("https://www.youtube.com/watch?v=$id&hl=de&gl=DE", KOPF)
         val seite = antwort.responseBody() ?: ""
         val i = seite.indexOf("\"liveChatRenderer\"")
+        // Ohne Chat-Daten: Grund nennen statt zu raten (landet im Protokoll und in der Meldung)
         if (i < 0) return JSONObject().put("ok", true).put("verfuegbar", false)
+            .put("grund", "Chat-Daten fehlen auf der Seite (HTTP ${antwort.responseCode()}, ${seite.length} Zeichen)")
         val stueck = seite.substring(i, minOf(seite.length, i + 20_000))
         val weiter = Regex("\"reloadContinuationData\":\\{\"continuation\":\"([^\"]+)\"").find(stueck)?.groupValues?.get(1)
             ?: Regex("\"continuation\":\"([^\"]+)\"").find(stueck)?.groupValues?.get(1)
             ?: return JSONObject().put("ok", true).put("verfuegbar", false)
+                .put("grund", "Chat-Schlüssel auf der Seite nicht gefunden")
         val replay = stueck.contains("\"isReplay\":true")
         val version = Regex("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"").find(seite)?.groupValues?.get(1) ?: "2.20251201.00.00"
         val key = Regex("\"INNERTUBE_API_KEY\":\"([^\"]+)\"").find(seite)?.groupValues?.get(1).orEmpty()
