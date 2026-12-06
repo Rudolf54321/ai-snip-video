@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.5 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.6 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,13 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.6 – Chat-Abruf repariert
+
+- 🔧 **Chat-Schlüssel:** Die Seitendaten werden jetzt als echtes JSON gelesen (wie bei PipePipe) statt per Textfenster. Das behebt „Schlüssel nicht gefunden“.
+- 🔴 **Aufzeichnung erkannt:** Die Aufzeichnung wird am Chat-Eintrag selbst erkannt, nicht nur am Seitentext.
+- 🏁 **Fertig-Signal:** Bei Aufzeichnungen meldet die App, wenn der Chat vollständig geladen ist.
+- 📋 **Klarere Gründe:** Fehlt der Chat, steht der Grund in der Meldung (Seite nicht lesbar, kein Chat, Schlüssel fehlt).
+
 ## Neu in AI Snip Video 1.5 – Live-Chat ehrlicher
 
 - 🔴 **Grund statt Raten:** Fehlt der Chat, meldet das Modul den konkreten Grund (z. B. fehlende Chat-Daten mit Antwortcode), statt „vom Kanal abgeschaltet“ zu raten.
@@ -67,7 +74,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.5
+1.6
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -369,16 +376,18 @@ object Chat {
         val id = videoId(url) ?: throw Werk.Fehler("unbekannt", "Keine Video-Adresse")
         val antwort = NewPipe.getDownloader().get("https://www.youtube.com/watch?v=$id&hl=de&gl=DE", KOPF)
         val seite = antwort.responseBody() ?: ""
-        val i = seite.indexOf("\"liveChatRenderer\"")
-        // Ohne Chat-Daten: Grund nennen statt zu raten (landet im Protokoll und in der Meldung)
-        if (i < 0) return JSONObject().put("ok", true).put("verfuegbar", false)
-            .put("grund", "Chat-Daten fehlen auf der Seite (HTTP ${antwort.responseCode()}, ${seite.length} Zeichen)")
-        val stueck = seite.substring(i, minOf(seite.length, i + 20_000))
-        val weiter = Regex("\"reloadContinuationData\":\\{\"continuation\":\"([^\"]+)\"").find(stueck)?.groupValues?.get(1)
-            ?: Regex("\"continuation\":\"([^\"]+)\"").find(stueck)?.groupValues?.get(1)
+        // Seitendaten als echtes JSON lesen (wie PipePipe), nicht per Textfenster raten
+        val daten = seitenDaten(seite)
+        val renderer = daten?.let { finde(it, "liveChatRenderer") }
+        if (renderer == null) {
+            val grund = if (daten == null) "Seitendaten nicht lesbar (HTTP ${antwort.responseCode()}, ${seite.length} Zeichen)"
+            else "Kein Live-Chat auf der Seite (Chat aus, Video ohne Chat oder Chat-Zeitraum vorbei)"
+            return JSONObject().put("ok", true).put("verfuegbar", false).put("grund", grund)
+        }
+        val weiter = schluessel(renderer)
             ?: return JSONObject().put("ok", true).put("verfuegbar", false)
-                .put("grund", "Chat-Schlüssel auf der Seite nicht gefunden")
-        val replay = stueck.contains("\"isReplay\":true")
+                .put("grund", "Chat-Schlüssel im Chat-Block nicht gefunden")
+        val replay = renderer.optBoolean("isReplay") || seite.contains("\"isReplay\":true")
         val version = Regex("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"").find(seite)?.groupValues?.get(1) ?: "2.20251201.00.00"
         val key = Regex("\"INNERTUBE_API_KEY\":\"([^\"]+)\"").find(seite)?.groupValues?.get(1).orEmpty()
         val erste = holen(JSONObject().put("weiter", weiter).put("replay", replay).put("ms", 0).put("version", version).put("key", key))
@@ -431,6 +440,66 @@ object Chat {
         }
         return JSONObject().put("ok", true).put("api", Werk.API).put("nachrichten", liste).put("weiter", naechste)
             .put("warte", warte.coerceIn(1_000L, 20_000L)).put("ende", naechste.isBlank())
+    }
+
+    /** Liest den JSON-Block nach einer Marke (z. B. ytInitialData), Klammern und Zeichenketten werden beachtet. */
+    private fun block(seite: String, ab: Int): String? {
+        val start = seite.indexOf('{', ab).takeIf { it >= 0 } ?: return null
+        var tiefe = 0
+        var inText = false
+        var escape = false
+        for (j in start until seite.length) {
+            val c = seite[j]
+            if (inText) {
+                if (escape) escape = false else if (c == '\\') escape = true else if (c == '"') inText = false
+                continue
+            }
+            when (c) {
+                '"' -> inText = true
+                '{' -> tiefe++
+                '}' -> { tiefe--; if (tiefe == 0) return seite.substring(start, j + 1) }
+            }
+        }
+        return null
+    }
+
+    /** Hauptdaten der Seite: die Marke kommt mehrfach vor, genommen wird der Block mit „contents“. */
+    private fun seitenDaten(seite: String): JSONObject? {
+        var von = 0
+        while (true) {
+            val i = seite.indexOf("ytInitialData", von)
+            if (i < 0) return null
+            block(seite, i)?.let { s -> runCatching { JSONObject(s) }.getOrNull()?.takeIf { it.has("contents") }?.let { return it } }
+            von = i + 13
+        }
+    }
+
+    /** Sucht iterativ (ohne Rekursionstiefe) den ersten Knoten mit diesem Schlüssel. */
+    private fun finde(wurzel: JSONObject, name: String): JSONObject? {
+        val stapel = ArrayDeque<Any>()
+        stapel.add(wurzel)
+        while (stapel.isNotEmpty()) {
+            when (val x = stapel.removeLast()) {
+                is JSONObject -> {
+                    x.optJSONObject(name)?.let { return it }
+                    x.keys().forEach { k -> stapel.add(x.get(k)) }
+                }
+                is JSONArray -> for (i in 0 until x.length()) stapel.add(x.get(i))
+            }
+        }
+        return null
+    }
+
+    /** Fortsetzungs-Schlüssel des Chats; zuerst der Wiederhol-Schlüssel, sonst der erste verfügbare. */
+    private fun schluessel(r: JSONObject): String? {
+        val c = r.optJSONArray("continuations") ?: return null
+        for (n in 0 until c.length()) {
+            val o = c.optJSONObject(n) ?: continue
+            for (k in listOf("reloadContinuationData", "invalidationContinuationData", "timedContinuationData", "liveChatReplayContinuationData")) {
+                o.optJSONObject(k)?.optString("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun text(o: JSONObject?): String {
