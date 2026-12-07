@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.7 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.8 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,13 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.8 – Anmeldung repariert
+
+- 🔑 **„Kurz anmelden“ überarbeitet:** Der eingebaute Browser verrät sich nicht mehr als App (Google hat die Anmeldung deshalb bisher abgelehnt).
+- ✅ **Gleich getestet:** Nach der Anmeldung prüft das Modul mit einem Testvideo, ob das Konto wirklich hilft, und sagt es ehrlich.
+- 🍪 Konto- und Captcha-Cookies ergänzen jetzt die eigenen Cookies, statt sie zu überschreiben.
+- 🛡 Sperrt YouTube auch mit Konto, bleibt das Konto 30 Minuten in Ruhe – so fällt es nicht weiter auf.
+
 ## Neu in Modul 1.7 – Suche nach Datum
 
 - 🗓 **Zeitfilter:** Die Suche kann nach Upload-Datum filtern (heute, Woche, Monat, Jahr). So kommen keine 12 Jahre alten Videos mehr.
@@ -79,7 +86,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.7
+1.8
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -159,6 +166,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
+    // Anmelden: verräterische Kopfzeile „X-Requested-With“ abschalten (sonst lehnt Google die Anmeldung ab)
+    implementation("androidx.webkit:webkit:1.12.1")
 }
 AISNIP_EOF
 
@@ -279,8 +288,14 @@ class Anmelden : ComponentActivity() {
         cm.setAcceptThirdPartyCookies(web, true)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        // Google lässt eingebettete Browser oft nicht anmelden – darum als normaler Firefox
-        web.settings.userAgentString = "Mozilla/5.0 (Android 15; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0"
+        // Google lehnt eingebettete Browser ab, wenn sie sich verraten:
+        // 1. Kopfzeile „X-Requested-With: <App>“ abschalten
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(web.settings, emptySet())
+        }
+        // 2. Normaler Chrome-Name statt „wv“ (WebView) – passt zu den Chrome-Kennungen, die der Browser sowieso sendet
+        web.settings.userAgentString = android.webkit.WebSettings.getDefaultUserAgent(this)
+            .replace("; wv", "").replace(Regex("Version/\\d+(\\.\\d+)* "), "")
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 pruefen(false)
@@ -316,9 +331,21 @@ class Anmelden : ComponentActivity() {
                 fertig = true
                 Konto.kontoSpeichern(cookies)
                 Konto.letzterFehler = ""
-                Toast.makeText(this, "✅ Angemeldet – das Konto wird nur bei einer Sperre benutzt", Toast.LENGTH_LONG).show()
-                setResult(RESULT_OK)
-                finish()
+                Toast.makeText(this, "🔑 Angemeldet – teste das Konto …", Toast.LENGTH_SHORT).show()
+                // Gleich ehrlich prüfen, ob es mit dem Konto klappt
+                Thread {
+                    val r = Werk.kontoTesten(this)
+                    runOnUiThread {
+                        Toast.makeText(
+                            this,
+                            if (r == "ok") "✅ Angemeldet und getestet – das Konto wird nur bei einer Sperre benutzt"
+                            else "⚠ Angemeldet, aber YouTube sperrt auch mit Konto ($r). Captcha lösen oder später nochmal.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        setResult(RESULT_OK)
+                        finish()
+                    }
+                }.start()
             } else if (vonHand) {
                 Toast.makeText(this, "Noch nicht angemeldet", Toast.LENGTH_SHORT).show()
             }
@@ -813,6 +840,11 @@ object Konto {
 
     val aktivSeit: Long get() = sp.getLong("aktivSeit", 0L)
 
+    /** Hat YouTube auch mit Konto gesperrt: 30 Minuten Ruhe, damit das Konto nicht auffällt */
+    var ruheBis: Long
+        get() = sp.getLong("ruheBis", 0L)
+        set(v) = sp.edit().putLong("ruheBis", v).apply()
+
     var letzteProbe: Long
         get() = sp.getLong("probe", 0L)
         set(v) = sp.edit().putLong("probe", v).apply()
@@ -955,7 +987,11 @@ class Laden : Downloader() {
             if (k.equals("Accept-Encoding", ignoreCase = true)) return@forEach
             con.setRequestProperty(k, werte.joinToString(", "))
         }
-        Konto.kopf(url).forEach { (k, v) -> con.setRequestProperty(k, v) }
+        // Konto/Captcha-Cookies ERGÄNZEN – die eigenen Cookies der Bibliothek (z. B. Zustimmung) bleiben erhalten
+        Konto.kopf(url).forEach { (k, v) ->
+            val alt = if (k.equals("Cookie", ignoreCase = true)) con.getRequestProperty("Cookie") else null
+            con.setRequestProperty(k, if (alt.isNullOrBlank()) v else "$alt; $v")
+        }
         val daten = request.dataToSend()
         if (daten != null) {
             con.doOutput = true
@@ -1554,14 +1590,17 @@ object Werk {
                 }
             }
             // Stufe 2: Konto, falls hinterlegt und noch nicht aktiv
-            if (Konto.da && !Konto.aktiv) {
+            if (Konto.da && !Konto.aktiv && System.currentTimeMillis() > Konto.ruheBis) {
                 Konto.aktiv = true
                 Konto.letzteProbe = System.currentTimeMillis()
                 try {
                     return Triple(block(), "normal", true)
                 } catch (e3: Exception) {
                     if (!gesperrt(e3)) throw e3
-                    throw Fehler(art(e3), "YouTube sperrt gerade – auch mit Konto")
+                    // Auch mit Konto gesperrt: Konto 30 Min. in Ruhe lassen (schützt es vor weiteren Sperren)
+                    Konto.aktiv = false
+                    Konto.ruheBis = System.currentTimeMillis() + 30 * 60_000L
+                    throw Fehler(art(e3), "YouTube sperrt gerade – auch mit Konto. Captcha lösen oder in 30 Min. nochmal")
                 }
             }
             throw Fehler(
@@ -1570,6 +1609,21 @@ object Werk {
                 else if (Konto.da) "YouTube sperrt gerade – bitte später nochmal"
                 else "YouTube sperrt gerade – „🔑 Anmelden“ hilft"
             )
+        }
+    }
+
+    /** Nach dem Anmelden: klappt ein Testvideo mit dem Konto? „ok“ oder die Fehlerart */
+    fun kontoTesten(ctx: Context): String {
+        init(ctx)
+        val vorher = Konto.aktiv
+        Konto.aktiv = true
+        return try {
+            StreamInfo.getInfo(ServiceList.YouTube, TESTVIDEO)
+            "ok"
+        } catch (e: Exception) {
+            art(e)
+        } finally {
+            Konto.aktiv = vorher
         }
     }
 
