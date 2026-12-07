@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.6 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.7 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,11 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.7 – Suche nach Datum
+
+- 🗓 **Zeitfilter:** Die Suche kann nach Upload-Datum filtern (heute, Woche, Monat, Jahr). So kommen keine 12 Jahre alten Videos mehr.
+- 🔁 Klappt der Filter einmal nicht, sucht das Modul normal weiter, AI Snip sortiert Altes dann selbst aus.
+
 ## Neu in Modul 1.6 – Chat-Abruf repariert
 
 - 🔧 **Chat-Schlüssel:** Die Seitendaten werden jetzt als echtes JSON gelesen (wie bei PipePipe) statt per Textfenster. Das behebt „Schlüssel nicht gefunden“.
@@ -74,7 +79,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.6
+1.7
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1033,7 +1038,7 @@ import android.os.Bundle
  * Aufruf: contentResolver.call("content://com.mishkarockheart.aisnip.video", methode, arg, extras)
  *
  *  - "info"              → Stand (Version, Konto, letzter Fehler)
- *  - "suche"   arg=Text  → Treffer (extras: "max")
+ *  - "suche"   arg=Text  → Treffer (extras: "max", ab 1.7 "zeit" = h/d/w/m/y für das Upload-Datum)
  *  - "streams" arg=URL   → Videoadressen, Ton, Untertitel, Kapitel
  *  - "test"              → Selbsttest mit einem Test-Video
  *  - "weiter"  arg=Merkmal → nächste Seite (Suche/Kanal) – ab API 2
@@ -1055,7 +1060,7 @@ class Schnittstelle : ContentProvider() {
             Werk.init(context!!)
             when (method) {
                 "info" -> Werk.info()
-                "suche" -> Werk.suche(arg.orEmpty(), (extras?.getInt("max", 20) ?: 20).coerceIn(1, 50))
+                "suche" -> Werk.suche(arg.orEmpty(), (extras?.getInt("max", 20) ?: 20).coerceIn(1, 50), extras?.getString("zeit").orEmpty())
                 "streams" -> Werk.streams(arg.orEmpty())
                 "test" -> Werk.test()
                 "weiter" -> Werk.weiter(arg.orEmpty())
@@ -1320,6 +1325,144 @@ private fun Karte(inhalt: @Composable () -> Unit) {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/Suche.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/Suche.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip.video
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.schabi.newpipe.extractor.NewPipe
+
+/**
+ * 🔎 YouTube-Suche mit Zeitfilter (Upload-Datum) – ab Modul 1.7.
+ * Nutzt YouTubes eigene Suchschnittstelle (youtubei) mit dem offiziellen Filter-Parameter „sp“,
+ * weil der Extractor keinen Datumsfilter kennt. Nur Videos, keine Shorts-Regale.
+ */
+object Suche {
+    /** h = letzte Stunde · d = heute · w = diese Woche · m = dieser Monat · y = dieses Jahr */
+    private val FILTER = mapOf(
+        "h" to "EgQIARAB", "d" to "EgQIAhAB", "w" to "EgQIAxAB", "m" to "EgQIBBAB", "y" to "EgQIBRAB"
+    )
+    private const val VERSION = "2.20251201.00.00"
+
+    fun gueltig(zeit: String) = zeit in FILTER
+
+    private fun version(): String = VERSION
+
+    private fun anfrage(koerper: JSONObject): JSONObject {
+        val v = version()
+        koerper.put(
+            "context", JSONObject().put(
+                "client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", "en").put("gl", "DE")
+            )
+        )
+        val kopf = mapOf(
+            "Content-Type" to listOf("application/json"),
+            "Origin" to listOf("https://www.youtube.com"),
+            "X-YouTube-Client-Name" to listOf("1"),
+            "X-YouTube-Client-Version" to listOf(v),
+            "Cookie" to listOf("SOCS=CAI; CONSENT=PENDING+999")
+        )
+        val a = NewPipe.getDownloader().post(
+            "https://www.youtube.com/youtubei/v1/search?prettyPrint=false", kopf, koerper.toString().toByteArray()
+        )
+        if (a.responseCode() == 429) throw Werk.Fehler("bot", "YouTube bremst gerade (HTTP 429)")
+        if (a.responseCode() >= 400) throw Werk.Fehler("netz", "YouTube-Suche nicht erreichbar (HTTP ${a.responseCode()})")
+        return JSONObject(a.responseBody() ?: "{}")
+    }
+
+    fun suche(begriff: String, zeit: String, max: Int): JSONObject {
+        val j = anfrage(JSONObject().put("query", begriff).put("params", FILTER[zeit] ?: FILTER.getValue("y")))
+        return antwort(j, begriff, zeit, max)
+    }
+
+    fun weiter(j: JSONObject): JSONObject {
+        val r = anfrage(JSONObject().put("continuation", j.optString("c")))
+        return antwort(r, j.optString("wert"), j.optString("zeit"), 50)
+    }
+
+    private fun antwort(j: JSONObject, begriff: String, zeit: String, max: Int): JSONObject {
+        val treffer = JSONArray()
+        var token = ""
+        val stapel = ArrayDeque<Any>()
+        stapel.add(j)
+        val reihe = mutableListOf<JSONObject>()
+        while (stapel.isNotEmpty()) {
+            when (val x = stapel.removeFirst()) {
+                is JSONObject -> {
+                    val v = x.optJSONObject("videoRenderer")
+                    if (v != null) {
+                        reihe += v
+                        continue
+                    }
+                    if (token.isBlank()) x.optJSONObject("continuationCommand")?.optString("token")?.let { if (it.isNotBlank()) token = it }
+                    x.keys().forEach { k -> stapel.add(x.get(k)) }
+                }
+                is JSONArray -> for (i in 0 until x.length()) stapel.add(x.get(i))
+            }
+        }
+        reihe.take(max).forEach { v -> video(v)?.let { treffer.put(it) } }
+        val weiter = if (token.isBlank()) "" else android.util.Base64.encodeToString(
+            JSONObject().put("art", "zsuche").put("wert", begriff).put("zeit", zeit).put("c", token).toString().toByteArray(),
+            android.util.Base64.NO_WRAP
+        )
+        return JSONObject().put("ok", true).put("api", Werk.API).put("treffer", treffer).put("weiter", weiter).put("zeit", zeit)
+    }
+
+    private fun text(o: JSONObject?): String {
+        if (o == null) return ""
+        o.optString("simpleText").takeIf { it.isNotBlank() }?.let { return it }
+        val r = o.optJSONArray("runs") ?: return ""
+        return (0 until r.length()).joinToString("") { r.getJSONObject(it).optString("text") }
+    }
+
+    private fun sekunden(t: String): Long {
+        val teile = t.split(':').mapNotNull { it.trim().toLongOrNull() }
+        if (teile.isEmpty()) return 0
+        return teile.fold(0L) { s, n -> s * 60 + n }
+    }
+
+    /** „3 days ago“, „Streamed 2 hours ago“ → ungefährer Zeitpunkt */
+    private fun datum(t: String): Long {
+        val m = Regex("(\\d+)\\s+(second|minute|hour|day|week|month|year)", RegexOption.IGNORE_CASE).find(t) ?: return 0L
+        val n = m.groupValues[1].toLong()
+        val ms = when (m.groupValues[2].lowercase()) {
+            "second" -> 1_000L
+            "minute" -> 60_000L
+            "hour" -> 3_600_000L
+            "day" -> 86_400_000L
+            "week" -> 7 * 86_400_000L
+            "month" -> 30 * 86_400_000L
+            else -> 365 * 86_400_000L
+        }
+        return System.currentTimeMillis() - n * ms
+    }
+
+    private fun video(v: JSONObject): JSONObject? {
+        val id = v.optString("videoId").takeIf { it.length == 11 } ?: return null
+        val besitzer = v.optJSONObject("ownerText")?.optJSONArray("runs")?.optJSONObject(0)
+        val kanalUrl = besitzer?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("canonicalBaseUrl").orEmpty()
+        val bilder = v.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val bild = if (bilder != null && bilder.length() > 0) bilder.getJSONObject(bilder.length() - 1).optString("url").substringBefore('?') else ""
+        val laenge = text(v.optJSONObject("lengthText"))
+        var live = false
+        val abzeichen = v.optJSONArray("badges") ?: JSONArray()
+        for (i in 0 until abzeichen.length()) {
+            if (abzeichen.optJSONObject(i)?.optJSONObject("metadataBadgeRenderer")?.optString("style") == "BADGE_STYLE_TYPE_LIVE_NOW") live = true
+        }
+        val wann = text(v.optJSONObject("publishedTimeText"))
+        val aufrufe = Regex("[\\d,.]+").find(text(v.optJSONObject("viewCountText")))?.value?.replace(Regex("[,.]"), "")?.toLongOrNull() ?: 0L
+        return JSONObject()
+            .put("url", "https://www.youtube.com/watch?v=$id").put("titel", text(v.optJSONObject("title")))
+            .put("kanal", besitzer?.optString("text").orEmpty())
+            .put("kanalUrl", if (kanalUrl.isNotBlank()) "https://www.youtube.com$kanalUrl" else "")
+            .put("dauer", sekunden(laenge)).put("bild", bild)
+            .put("datum", if (live) System.currentTimeMillis() else datum(wann)).put("datumText", wann)
+            .put("live", live).put("shorts", false).put("aufrufe", aufrufe).put("geprueft", false)
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/Werk.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/Werk.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip.video
@@ -1347,7 +1490,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 4
+    const val API = 5
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -1483,6 +1626,19 @@ object Werk {
     private fun suchHandler(anfrage: String) =
         ServiceList.YouTube.searchQHFactory.fromQuery(anfrage, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
 
+    /** Suche mit Zeitfilter (ab 1.7): bei Fehler normale Suche ohne Filter, die App sortiert dann selbst aus */
+    fun suche(anfrage: String, max: Int, zeit: String): JSONObject {
+        if (Suche.gueltig(zeit)) {
+            try {
+                val o = Suche.suche(anfrage, zeit, max)
+                if ((o.optJSONArray("treffer")?.length() ?: 0) > 0) return o
+            } catch (e: Throwable) {
+                if (gesperrt(e)) throw e
+            }
+        }
+        return suche(anfrage, max).put("zeit", "")
+    }
+
     fun suche(anfrage: String, max: Int): JSONObject {
         val (info, netz, konto) = mitStufen { SearchInfo.getInfo(ServiceList.YouTube, suchHandler(anfrage)) }
         return JSONObject().put("ok", true).put("api", API)
@@ -1494,6 +1650,8 @@ object Werk {
     /** Nächste Seite einer Suche oder eines Kanals ([token] aus „weiter“) */
     fun weiter(token: String): JSONObject {
         val j = JSONObject(String(android.util.Base64.decode(token, android.util.Base64.NO_WRAP)))
+        // Zeitgefilterte Suche (1.7) hat ein eigenes Merkmal
+        if (j.optString("art") == "zsuche") return Suche.weiter(j)
         val page = java.io.ObjectInputStream(java.io.ByteArrayInputStream(android.util.Base64.decode(j.getString("page"), android.util.Base64.NO_WRAP)))
             .use { it.readObject() } as org.schabi.newpipe.extractor.Page
         val art = j.optString("art")
