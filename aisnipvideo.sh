@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.9 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.10 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.10
+
+- 👥 Liefert die Abonnentenzahl des Kanals mit (steht in AI Snip neben dem Kanalnamen).
+
 ## Neu in Modul 1.9
 
 - 👤 Liefert das Kanalbild mit, damit AI Snip es rund neben dem Kanalnamen zeigt.
@@ -90,7 +94,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.9
+1.10
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1827,6 +1831,7 @@ object Werk {
             .put("url", info.url).put("titel", info.name ?: "").put("kanal", info.uploaderName ?: "")
             .put("kanalUrl", info.uploaderUrl ?: "").put("dauer", dauer).put("bild", bild(info.thumbnails))
             .put("kanalBild", try { bild(info.uploaderAvatars) } catch (_: Throwable) { "" })
+            .put("abos", try { info.uploaderSubscriberCount } catch (_: Throwable) { -1L })
             .put("live", info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM)
             .put("aufrufe", info.viewCount)
             .put("likes", info.likeCount)
