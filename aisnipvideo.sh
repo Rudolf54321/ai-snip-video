@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.10 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.11 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.11
+
+- 👥 Liefert bei Livestreams die aktuelle Zuschauerzahl – AI Snip frischt sie alle 30 Sekunden auf.
+
 ## Neu in Modul 1.10
 
 - 👥 Liefert die Abonnentenzahl des Kanals mit (steht in AI Snip neben dem Kanalnamen).
@@ -94,7 +98,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.10
+1.11
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -480,6 +484,41 @@ object Chat {
         }
         return JSONObject().put("ok", true).put("api", Werk.API).put("nachrichten", liste).put("weiter", naechste)
             .put("warte", warte.coerceIn(1_000L, 20_000L)).put("ende", naechste.isBlank())
+    }
+
+    /**
+     * 👥 Aktuelle Zuschauerzahl eines Livestreams – so, wie YouTube sie im Browser alle paar Sekunden nachlädt
+     * (youtubei „updated_metadata“). Ab Modul 1.11 (API 6). Antwort: {zuschauer (-1 = unbekannt), live}
+     */
+    fun zuschauer(url: String): JSONObject {
+        val id = videoId(url) ?: throw Werk.Fehler("unbekannt", "Keine Video-Adresse")
+        val version = "2.20251201.00.00"
+        val koerper = JSONObject()
+            .put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", version).put("hl", "en").put("gl", "DE")))
+            .put("videoId", id)
+        val kopf = KOPF + mapOf(
+            "Content-Type" to listOf("application/json"),
+            "Origin" to listOf("https://www.youtube.com"),
+            "X-YouTube-Client-Name" to listOf("1"),
+            "X-YouTube-Client-Version" to listOf(version)
+        )
+        val antwort = NewPipe.getDownloader().post(
+            "https://www.youtube.com/youtubei/v1/updated_metadata?prettyPrint=false", kopf, koerper.toString().toByteArray()
+        )
+        if (antwort.responseCode() == 429) throw Werk.Fehler("bot", "YouTube bremst gerade (HTTP 429)")
+        if (antwort.responseCode() >= 400) throw Werk.Fehler("netz", "Zuschauerzahl nicht erreichbar (HTTP ${antwort.responseCode()})")
+        val j = JSONObject(antwort.responseBody() ?: "{}")
+        val r = finde(j, "videoViewCountRenderer")
+        var zahl = r?.optString("originalViewCount")?.filter { it.isDigit() }?.toLongOrNull() ?: -1L
+        if (zahl < 0 && r != null) {
+            // Ersatz: „1,234 watching now“ → 1234
+            val vc = r.optJSONObject("viewCount")
+            val text = vc?.optString("simpleText")?.ifBlank { null }
+                ?: vc?.optJSONArray("runs")?.let { a -> (0 until a.length()).joinToString("") { a.optJSONObject(it)?.optString("text").orEmpty() } }
+                ?: ""
+            zahl = Regex("[\\d,.]+").find(text)?.value?.filter { it.isDigit() }?.toLongOrNull() ?: -1L
+        }
+        return JSONObject().put("ok", true).put("api", Werk.API).put("zuschauer", zahl).put("live", r?.optBoolean("isLive") ?: false)
     }
 
     /** Liest den JSON-Block nach einer Marke (z. B. ytInitialData), Klammern und Zeichenketten werden beachtet. */
@@ -1093,6 +1132,7 @@ import android.os.Bundle
  *  - "chat"    arg=JSON   → Live-Chat mitlesen ({url} beginnen, dann {weiter, replay, ms, …}) – ab 1.3
  *  - "edge"    arg=Unix-Sekunden → Sec-MS-GEC v2 für die kostenlosen Microsoft-Stimmen – ab 1.2
  *  - "mobil"   arg=an/aus → Stufe 1 (Mobilfunk bei Sperre) schalten
+ *  - "zuschauer" arg=URL  → aktuelle Zuschauerzahl eines Livestreams – ab 1.11 (API 6)
  *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
  */
@@ -1114,6 +1154,8 @@ class Schnittstelle : ContentProvider() {
                 // 1.3: Kommentare (weitere Seiten/Antworten über "weiter") und Live-Chat
                 "kommentare" -> Werk.kommentare(arg.orEmpty())
                 "chat" -> Chat.rufe(arg ?: "{}")
+                // 1.11: 👥 aktuelle Zuschauerzahl eines Livestreams
+                "zuschauer" -> Chat.zuschauer(arg.orEmpty())
                 // 1.2: Zugangsmerkmal für die kostenlosen Microsoft-Stimmen (arg = Unix-Sekunden)
                 "edge" -> org.json.JSONObject().put("ok", true)
                     .put("gec", EdgeSchluessel.v2(arg?.toDoubleOrNull() ?: (System.currentTimeMillis() / 1000.0)))
@@ -1534,7 +1576,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 5
+    const val API = 6
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
