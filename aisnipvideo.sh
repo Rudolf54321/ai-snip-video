@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.11 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.12 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,12 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.12 – Suche mit allen Filtern
+
+- 🔎 **Filter kombiniert:** Zeitraum, Länge (unter 3 · 3–20 · über 20 Min.), Live, Beliebtheit, HD, 4K und Untertitel gehen jetzt gleichzeitig – direkt bei YouTube.
+- 👤 **Kanäle:** Passende Kanäle kommen mit (Bild, Abonnenten) – AI Snip zeigt sie oben in der Suche.
+- 🎵 **Musik:** Songs und Alben aus YouTube Music; ein ganzes Album lässt sich auf einmal holen.
+
 ## Neu in Modul 1.11
 
 - 👥 Liefert bei Livestreams die aktuelle Zuschauerzahl – AI Snip frischt sie alle 30 Sekunden auf.
@@ -98,7 +104,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.11
+1.12
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1133,6 +1139,9 @@ import android.os.Bundle
  *  - "edge"    arg=Unix-Sekunden → Sec-MS-GEC v2 für die kostenlosen Microsoft-Stimmen – ab 1.2
  *  - "mobil"   arg=an/aus → Stufe 1 (Mobilfunk bei Sperre) schalten
  *  - "zuschauer" arg=URL  → aktuelle Zuschauerzahl eines Livestreams – ab 1.11 (API 6)
+ *  - "suche" extras "filter" = JSON (zeit, laenge, art, sort, hd, k4, untertitel, kategorie) → kombinierte Filter,
+ *    Kanal-Treffer „kanaele“, 🎵 Musik mit „alben“ – ab 1.12 (API 7)
+ *  - "playlist" arg=URL   → alle Titel einer Playlist / eines Albums (+ "weiter") – ab 1.12 (API 7)
  *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
  */
@@ -1144,7 +1153,12 @@ class Schnittstelle : ContentProvider() {
             Werk.init(context!!)
             when (method) {
                 "info" -> Werk.info()
-                "suche" -> Werk.suche(arg.orEmpty(), (extras?.getInt("max", 20) ?: 20).coerceIn(1, 50), extras?.getString("zeit").orEmpty())
+                "suche" -> Werk.suche(
+                    arg.orEmpty(), (extras?.getInt("max", 20) ?: 20).coerceIn(1, 50),
+                    extras?.getString("zeit").orEmpty(), extras?.getString("filter").orEmpty()
+                )
+                // 1.12: 💿 alle Titel einer Playlist / eines Albums
+                "playlist" -> Werk.playlist(arg.orEmpty())
                 "streams" -> Werk.streams(arg.orEmpty())
                 "test" -> Werk.test()
                 "weiter" -> Werk.weiter(arg.orEmpty())
@@ -1420,9 +1434,9 @@ import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
 
 /**
- * 🔎 YouTube-Suche mit Zeitfilter (Upload-Datum) – ab Modul 1.7.
- * Nutzt YouTubes eigene Suchschnittstelle (youtubei) mit dem offiziellen Filter-Parameter „sp“,
- * weil der Extractor keinen Datumsfilter kennt. Nur Videos, keine Shorts-Regale.
+ * 🔎 YouTube-Suche mit Filtern – Zeitraum ab Modul 1.7, alle Filter kombiniert ab 1.12.
+ * Nutzt YouTubes eigene Suchschnittstelle (youtubei) mit dem offiziellen Filter-Parameter „sp“
+ * (ein kleines Protobuf), weil der Extractor keine kombinierten Filter kennt. Nur Videos und Kanäle, keine Shorts-Regale.
  */
 object Suche {
     /** h = letzte Stunde · d = heute · w = diese Woche · m = dieser Monat · y = dieses Jahr */
@@ -1462,6 +1476,67 @@ object Suche {
         return antwort(j, begriff, zeit, max)
     }
 
+    // ---------- 1.12: alle Filter kombiniert ----------
+    /** Protobuf-Feld als Varint */
+    private fun varint(b: java.io.ByteArrayOutputStream, wert: Int) {
+        var v = wert
+        while (v >= 0x80) {
+            b.write((v and 0x7F) or 0x80)
+            v = v ushr 7
+        }
+        b.write(v)
+    }
+
+    private fun feld(b: java.io.ByteArrayOutputStream, nr: Int, wert: Int) {
+        varint(b, nr shl 3)
+        varint(b, wert)
+    }
+
+    /**
+     * „sp“ aus den Filtern der App: zeit d/w/m/y · laenge kurz/mittel/lang · art kanal/live · sort beliebt ·
+     * hd · k4 · untertitel. Leer = keine Einschränkung (dann auch Kanäle in den Treffern).
+     */
+    fun sp(f: JSONObject): String {
+        val innen = java.io.ByteArrayOutputStream()
+        when (f.optString("zeit")) {
+            "h" -> feld(innen, 1, 1); "d" -> feld(innen, 1, 2); "w" -> feld(innen, 1, 3); "m" -> feld(innen, 1, 4); "y" -> feld(innen, 1, 5)
+        }
+        when (f.optString("art")) {
+            "kanal" -> feld(innen, 2, 2)
+            "" -> if (f.optString("zeit").isNotBlank() || f.optString("laenge").isNotBlank() || f.optBoolean("hd") ||
+                f.optBoolean("k4") || f.optBoolean("untertitel")
+            ) feld(innen, 2, 1)
+            else -> feld(innen, 2, 1)
+        }
+        when (f.optString("laenge")) {
+            "kurz" -> feld(innen, 3, 1); "lang" -> feld(innen, 3, 2); "mittel" -> feld(innen, 3, 3)
+        }
+        if (f.optBoolean("hd")) feld(innen, 4, 1)
+        if (f.optBoolean("untertitel")) feld(innen, 5, 1)
+        if (f.optString("art") == "live") feld(innen, 8, 1)
+        if (f.optBoolean("k4")) feld(innen, 14, 1)
+        val aussen = java.io.ByteArrayOutputStream()
+        // Reihenfolge: 3 = Beliebtheit (früher „Aufrufe“); Relevanz ist Standard
+        if (f.optString("sort") == "beliebt") feld(aussen, 1, 3)
+        val i = innen.toByteArray()
+        if (i.isNotEmpty()) {
+            varint(aussen, (2 shl 3) or 2)
+            varint(aussen, i.size)
+            aussen.write(i)
+        }
+        val roh = aussen.toByteArray()
+        if (roh.isEmpty()) return ""
+        // Wie YouTube selbst: Base64, dann URL-kodiert
+        return java.net.URLEncoder.encode(android.util.Base64.encodeToString(roh, android.util.Base64.NO_WRAP), "UTF-8")
+    }
+
+    fun sucheGefiltert(begriff: String, f: JSONObject, max: Int): JSONObject {
+        val koerper = JSONObject().put("query", begriff)
+        val p = sp(f)
+        if (p.isNotBlank()) koerper.put("params", p)
+        return antwort(anfrage(koerper), begriff, f.optString("zeit"), max)
+    }
+
     fun weiter(j: JSONObject): JSONObject {
         val r = anfrage(JSONObject().put("continuation", j.optString("c")))
         return antwort(r, j.optString("wert"), j.optString("zeit"), 50)
@@ -1473,12 +1548,18 @@ object Suche {
         val stapel = ArrayDeque<Any>()
         stapel.add(j)
         val reihe = mutableListOf<JSONObject>()
+        val kanaele = JSONArray()
         while (stapel.isNotEmpty()) {
             when (val x = stapel.removeFirst()) {
                 is JSONObject -> {
                     val v = x.optJSONObject("videoRenderer")
                     if (v != null) {
                         reihe += v
+                        continue
+                    }
+                    val c = x.optJSONObject("channelRenderer")
+                    if (c != null) {
+                        if (kanaele.length() < 10) kanal(c)?.let { kanaele.put(it) }
                         continue
                     }
                     if (token.isBlank()) x.optJSONObject("continuationCommand")?.optString("token")?.let { if (it.isNotBlank()) token = it }
@@ -1493,6 +1574,32 @@ object Suche {
             android.util.Base64.NO_WRAP
         )
         return JSONObject().put("ok", true).put("api", Werk.API).put("treffer", treffer).put("weiter", weiter).put("zeit", zeit)
+            .put("kanaele", kanaele)
+    }
+
+    /** „1.5M subscribers“ → 1500000 */
+    private fun zahl(t: String): Long {
+        val m = Regex("([\\d.,]+)\\s*([KkMmBb])?").find(t) ?: return -1L
+        val n = m.groupValues[1].replace(",", ".").let { z -> if (z.count { it == '.' } > 1) z.replace(".", "") else z }.toDoubleOrNull() ?: return -1L
+        val f = when (m.groupValues[2].lowercase()) {
+            "k" -> 1_000.0; "m" -> 1_000_000.0; "b" -> 1_000_000_000.0; else -> 1.0
+        }
+        return (n * f).toLong()
+    }
+
+    /** 👤 Kanal-Treffer (oben in der Suche): id, Name, Bild, Abonnenten */
+    private fun kanal(c: JSONObject): JSONObject? {
+        val id = c.optString("channelId").takeIf { it.startsWith("UC") } ?: return null
+        val bilder = c.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        var bild = if (bilder != null && bilder.length() > 0) bilder.getJSONObject(bilder.length() - 1).optString("url") else ""
+        if (bild.startsWith("//")) bild = "https:$bild"
+        // YouTube vertauscht je nach Kanal die Felder (@Name ↔ Abonnenten)
+        val a = text(c.optJSONObject("subscriberCountText"))
+        val b = text(c.optJSONObject("videoCountText"))
+        val abos = listOf(a, b).firstOrNull { it.contains("subscriber", true) || it.contains("Abo", true) }?.let { zahl(it) } ?: -1L
+        val handle = listOf(a, b).firstOrNull { it.startsWith("@") }.orEmpty()
+        return JSONObject().put("id", id).put("name", text(c.optJSONObject("title"))).put("bild", bild)
+            .put("abos", abos).put("handle", handle).put("url", "https://www.youtube.com/channel/$id")
     }
 
     private fun text(o: JSONObject?): String {
@@ -1576,7 +1683,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 6
+    const val API = 7
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -1730,6 +1837,36 @@ object Werk {
     private fun suchHandler(anfrage: String) =
         ServiceList.YouTube.searchQHFactory.fromQuery(anfrage, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
 
+    /**
+     * Suche mit Filtern (ab 1.12, [filter] = JSON der App: zeit, laenge, art, sort, hd, k4, untertitel, kategorie).
+     * 🎵 kategorie „musik“ = YouTube Music (Songs + Alben). Bei Fehlern: normale Suche, die App sortiert dann selbst aus.
+     */
+    fun suche(anfrage: String, max: Int, zeit: String, filter: String): JSONObject {
+        val f = try {
+            if (filter.isBlank()) null else JSONObject(filter)
+        } catch (_: Exception) {
+            null
+        }
+        if (f != null) {
+            if (f.optString("kategorie") == "musik") {
+                try {
+                    return musik(anfrage, max)
+                } catch (e: Throwable) {
+                    if (gesperrt(e)) throw e
+                }
+            }
+            try {
+                val (o, netz, konto) = mitStufen { Suche.sucheGefiltert(anfrage, f, max) }
+                if ((o.optJSONArray("treffer")?.length() ?: 0) > 0 || (o.optJSONArray("kanaele")?.length() ?: 0) > 0) {
+                    return o.put("netz", netz).put("konto", konto).put("gefiltert", true)
+                }
+            } catch (e: Throwable) {
+                if (gesperrt(e)) throw e
+            }
+        }
+        return suche(anfrage, max, zeit)
+    }
+
     /** Suche mit Zeitfilter (ab 1.7): bei Fehler normale Suche ohne Filter, die App sortiert dann selbst aus */
     fun suche(anfrage: String, max: Int, zeit: String): JSONObject {
         if (Suche.gueltig(zeit)) {
@@ -1748,6 +1885,56 @@ object Werk {
         return JSONObject().put("ok", true).put("api", API)
             .put("treffer", trefferJson(info.relatedItems.filterIsInstance<StreamInfoItem>().take(max)))
             .put("weiter", merkmal("suche", anfrage, info.nextPage))
+            .put("netz", netz).put("konto", konto)
+    }
+
+    // ---------- 🎵 YouTube Music (ab 1.12) ----------
+    private fun musikHandler(anfrage: String, art: String) =
+        ServiceList.YouTube.searchQHFactory.fromQuery(anfrage, listOf(art), "")
+
+    /** music.youtube.com → www.youtube.com (spielt genauso, AI Snip kennt die Adresse) */
+    private fun normal(url: String) = url.replace("://music.youtube.com/", "://www.youtube.com/")
+
+    private fun musikJson(l: List<StreamInfoItem>): JSONArray {
+        val a = trefferJson(l)
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            o.put("url", normal(o.optString("url"))).put("musik", true)
+        }
+        return a
+    }
+
+    /** Songs (mit Fortsetzung) und dazu bis zu 8 Alben */
+    fun musik(anfrage: String, max: Int): JSONObject {
+        val (info, netz, konto) = mitStufen { SearchInfo.getInfo(ServiceList.YouTube, musikHandler(anfrage, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS)) }
+        val alben = JSONArray()
+        try {
+            val a = SearchInfo.getInfo(ServiceList.YouTube, musikHandler(anfrage, YoutubeSearchQueryHandlerFactory.MUSIC_ALBUMS))
+            a.relatedItems.filterIsInstance<org.schabi.newpipe.extractor.playlist.PlaylistInfoItem>().take(8).forEach { p ->
+                val id = Regex("[?&]list=([\\w-]+)").find(p.url ?: "")?.groupValues?.get(1) ?: return@forEach
+                alben.put(
+                    JSONObject().put("url", "https://www.youtube.com/playlist?list=$id").put("titel", p.name ?: "")
+                        .put("kanal", p.uploaderName ?: "").put("bild", bild(p.thumbnails)).put("anzahl", p.streamCount)
+                )
+            }
+        } catch (e: Throwable) {
+            if (gesperrt(e)) throw e
+        }
+        return JSONObject().put("ok", true).put("api", API)
+            .put("treffer", musikJson(info.relatedItems.filterIsInstance<StreamInfoItem>().take(max)))
+            .put("alben", alben).put("musik", true)
+            .put("weiter", merkmal("musik", anfrage, info.nextPage))
+            .put("netz", netz).put("konto", konto)
+    }
+
+    /** 💿 Playlist/Album: alle Titel (mit Fortsetzung) – für „ganzes Album in die Playlist“ */
+    fun playlist(url: String): JSONObject {
+        val u = normal(url)
+        val (info, netz, konto) = mitStufen { org.schabi.newpipe.extractor.playlist.PlaylistInfo.getInfo(ServiceList.YouTube, u) }
+        return JSONObject().put("ok", true).put("api", API)
+            .put("titel", info.name ?: "").put("kanal", info.uploaderName ?: "")
+            .put("treffer", musikJson(info.relatedItems.filterIsInstance<StreamInfoItem>()))
+            .put("weiter", merkmal("playlist", u, info.nextPage))
             .put("netz", netz).put("konto", konto)
     }
 
@@ -1771,12 +1958,16 @@ object Werk {
                 .put("netz", netz).put("konto", konto)
         }
         val (seite, netz, konto) = mitStufen {
-            if (art == "kanal") {
-                org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo.getMoreItems(ServiceList.YouTube, kanalTab(wert), page)
-            } else SearchInfo.getMoreItems(ServiceList.YouTube, suchHandler(wert), page)
+            when (art) {
+                "kanal" -> org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo.getMoreItems(ServiceList.YouTube, kanalTab(wert), page)
+                "musik" -> SearchInfo.getMoreItems(ServiceList.YouTube, musikHandler(wert, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), page)
+                "playlist" -> org.schabi.newpipe.extractor.playlist.PlaylistInfo.getMoreItems(ServiceList.YouTube, wert, page)
+                else -> SearchInfo.getMoreItems(ServiceList.YouTube, suchHandler(wert), page)
+            }
         }
+        val l = seite.items.filterIsInstance<StreamInfoItem>()
         return JSONObject().put("ok", true).put("api", API)
-            .put("treffer", trefferJson(seite.items.filterIsInstance<StreamInfoItem>()))
+            .put("treffer", if (art == "musik" || art == "playlist") musikJson(l) else trefferJson(l))
             .put("weiter", merkmal(art, wert, seite.nextPage))
             .put("netz", netz).put("konto", konto)
     }
