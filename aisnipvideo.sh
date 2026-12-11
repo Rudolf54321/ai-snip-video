@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.14 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.15 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.15 – Warten statt Aufgeben
+
+- ⏳ **„Dieses Video ist nicht verfügbar“** ist bei YouTube oft nur vorläufig: YouTube lässt Apps ohne Anmeldung kurz warten. Das Modul wartet jetzt 5 s (dann 8 s) und fragt neu – statt sofort aufzugeben. Private, kostenpflichtige, alters- oder ländergesperrte Videos sind davon ausgenommen.
+
 ## Neu in Modul 1.14 – Deutsch überall
 
 - 🇩🇪 **Auch Kanalvideos, Ähnliche, Zum Thema, Musik und Playlists** zeigen jetzt die Originaltitel. Ursache: YouTube kannte die Sprachangabe „de-DE“ nicht und antwortete englisch mit übersetzten Titeln – jetzt „de“.
@@ -113,7 +117,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.14
+1.15
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1742,6 +1746,39 @@ object Werk {
     private fun gesperrt(e: Throwable) = art(e).let { it == "bot" || it == "captcha" }
 
     /**
+     * 1.15: „This video is not available“ (UNPLAYABLE) ist bei YouTube oft nur vorläufig – YouTube lässt
+     * Apps ohne Anmeldung kurz warten (wie PipePipe: „YouTube zwingt uns 5 Sekunden zu warten“). Dann warten und neu fragen.
+     * Nicht bei privat, kostenpflichtig, gesperrtem Konto, Alter oder Land.
+     */
+    private fun warteFall(e: Throwable): Boolean {
+        var x: Throwable? = e
+        while (x != null) {
+            val n = x.javaClass.simpleName
+            if (n == "PrivateContentException" || n == "PaidContentException" || n == "AccountTerminatedException" ||
+                n == "AgeRestrictedContentException" || n == "GeographicRestrictionException" || n == "YoutubeMusicPremiumContentException"
+            ) return false
+            val m = x.message ?: ""
+            if (m.contains("UNPLAYABLE", true) || m.contains("not available", true) || m.contains("nicht verfügbar", true)) return true
+            x = x.cause
+        }
+        return false
+    }
+
+    private fun <T> mitWarten(block: () -> T): T {
+        var letzte: Exception? = null
+        for (versuch in 0..2) {
+            try {
+                return block()
+            } catch (e: Exception) {
+                if (!warteFall(e)) throw e
+                letzte = e
+                if (versuch < 2) Thread.sleep(if (versuch == 0) 5_000L else 8_000L)
+            }
+        }
+        throw letzte ?: IllegalStateException("UNPLAYABLE")
+    }
+
+    /**
      * Mit Stufen gegen YouTube-Sperren. Liefert das Ergebnis und, über welches Netz/Konto es klappte.
      */
     private fun <T> mitStufen(block: () -> T): Triple<T, String, Boolean> {
@@ -2030,7 +2067,7 @@ object Werk {
     }
 
     fun aehnlich(url: String): JSONObject {
-        val (info, netz, konto) = mitStufen { StreamInfo.getInfo(ServiceList.YouTube, url) }
+        val (info, netz, konto) = mitStufen { mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) } }
         return JSONObject().put("ok", true).put("api", API)
             .put("treffer", trefferJson(info.relatedItems.filterIsInstance<StreamInfoItem>()))
             .put("netz", netz).put("konto", konto)
@@ -2071,7 +2108,7 @@ object Werk {
 
     // ---------- Videoadressen ----------
     fun streams(url: String): JSONObject {
-        val (info, netz, konto) = mitStufen { StreamInfo.getInfo(ServiceList.YouTube, url) }
+        val (info, netz, konto) = mitStufen { mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) } }
         val dauer = info.duration
         val o = JSONObject().put("ok", true).put("api", API)
             .put("url", info.url).put("titel", info.name ?: "").put("kanal", info.uploaderName ?: "")
