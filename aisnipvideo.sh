@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.12 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.13 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,11 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.13 – Deutsche Titel
+
+- 🇩🇪 **Originaltitel statt englischer Übersetzung:** Die Suche fragt YouTube jetzt auf Deutsch – YouTube übersetzt deutsche Titel nicht mehr ins Englische.
+- Aufrufe, Abonnenten („1,6 Mio.“) und Zeitangaben („vor 6 Std.“) werden aus dem deutschen Text gelesen.
+
 ## Neu in Modul 1.12 – Suche mit allen Filtern
 
 - 🔎 **Filter kombiniert:** Zeitraum, Länge (unter 3 · 3–20 · über 20 Min.), Live, Beliebtheit, HD, 4K und Untertitel gehen jetzt gleichzeitig – direkt bei YouTube.
@@ -104,7 +109,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.12
+1.13
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1453,7 +1458,7 @@ object Suche {
         val v = version()
         koerper.put(
             "context", JSONObject().put(
-                "client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", "en").put("gl", "DE")
+                "client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", "de").put("gl", "DE")
             )
         )
         val kopf = mapOf(
@@ -1577,13 +1582,14 @@ object Suche {
             .put("kanaele", kanaele)
     }
 
-    /** „1.5M subscribers“ → 1500000 */
+    /** „1,6 Mio. Abonnenten“, „12.400 Abonnenten“, „1.5M subscribers“ → Zahl (1.13: YouTube antwortet jetzt deutsch) */
     private fun zahl(t: String): Long {
-        val m = Regex("([\\d.,]+)\\s*([KkMmBb])?").find(t) ?: return -1L
-        val n = m.groupValues[1].replace(",", ".").let { z -> if (z.count { it == '.' } > 1) z.replace(".", "") else z }.toDoubleOrNull() ?: return -1L
+        val m = Regex("([\\d.,]+)\\s*(Mio|Mrd|Tsd|[KkMmBb])?").find(t) ?: return -1L
+        val roh = m.groupValues[1].trimEnd('.', ',')
         val f = when (m.groupValues[2].lowercase()) {
-            "k" -> 1_000.0; "m" -> 1_000_000.0; "b" -> 1_000_000_000.0; else -> 1.0
+            "k", "tsd" -> 1_000.0; "m", "mio" -> 1_000_000.0; "b", "mrd" -> 1_000_000_000.0; else -> 1.0
         }
+        val n = (if (f == 1.0) roh.replace(Regex("[.,]"), "") else roh.replace(",", ".")).toDoubleOrNull() ?: return -1L
         return (n * f).toLong()
     }
 
@@ -1615,18 +1621,20 @@ object Suche {
         return teile.fold(0L) { s, n -> s * 60 + n }
     }
 
-    /** „3 days ago“, „Streamed 2 hours ago“ → ungefährer Zeitpunkt */
+    /** „vor 6 Std.“, „vor 3 Tagen“, „Gestreamt vor 2 Wochen“ (auch englisch) → ungefährer Zeitpunkt */
     private fun datum(t: String): Long {
-        val m = Regex("(\\d+)\\s+(second|minute|hour|day|week|month|year)", RegexOption.IGNORE_CASE).find(t) ?: return 0L
+        val m = Regex("(\\d+)\\s*([A-Za-zÄÖÜäöü]+)").find(t) ?: return 0L
         val n = m.groupValues[1].toLong()
-        val ms = when (m.groupValues[2].lowercase()) {
-            "second" -> 1_000L
-            "minute" -> 60_000L
-            "hour" -> 3_600_000L
-            "day" -> 86_400_000L
-            "week" -> 7 * 86_400_000L
-            "month" -> 30 * 86_400_000L
-            else -> 365 * 86_400_000L
+        val e = m.groupValues[2].lowercase()
+        val ms = when {
+            e.startsWith("sec") || e.startsWith("sek") -> 1_000L
+            e.startsWith("mi") -> 60_000L
+            e.startsWith("h") || e.startsWith("std") || e.startsWith("stu") -> 3_600_000L
+            e.startsWith("d") || e.startsWith("tag") -> 86_400_000L
+            e.startsWith("w") -> 7 * 86_400_000L
+            e.startsWith("mo") -> 30 * 86_400_000L
+            e.startsWith("y") || e.startsWith("j") -> 365 * 86_400_000L
+            else -> return 0L
         }
         return System.currentTimeMillis() - n * ms
     }
