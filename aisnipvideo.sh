@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.13 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.14 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.14 – Deutsch überall
+
+- 🇩🇪 **Auch Kanalvideos, Ähnliche, Zum Thema, Musik und Playlists** zeigen jetzt die Originaltitel. Ursache: YouTube kannte die Sprachangabe „de-DE“ nicht und antwortete englisch mit übersetzten Titeln – jetzt „de“.
+
 ## Neu in Modul 1.13 – Deutsche Titel
 
 - 🇩🇪 **Originaltitel statt englischer Übersetzung:** Die Suche fragt YouTube jetzt auf Deutsch – YouTube übersetzt deutsche Titel nicht mehr ins Englische.
@@ -109,7 +113,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.13
+1.14
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1706,7 +1710,8 @@ object Werk {
             if (bereit) return
             app = ctx.applicationContext
             Konto.init(app)
-            NewPipe.init(Laden(), Localization("de", "DE"), ContentCountry("DE"))
+            // 1.14: nur „de“ – YouTube kennt „de-DE“ nicht und antwortete englisch (übersetzte Titel)
+            NewPipe.init(Laden(), Localization("de"), ContentCountry("DE"))
             bereit = true
         }
     }
