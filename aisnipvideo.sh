@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.15 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.16 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.16 – Kanalkarten auf Deutsch
+
+- 🇩🇪 **Auch in Kanalkarten Originaltitel:** Jede Anfrage an YouTube sagt jetzt „Deutsch, Deutschland“ (Sprachkopf + YouTube-Einstellung) – vorher wurden Kanalvideos teils automatisch ins Englische übersetzt.
+
 ## Neu in Modul 1.15 – Warten statt Aufgeben
 
 - ⏳ **„Dieses Video ist nicht verfügbar“** ist bei YouTube oft nur vorläufig: YouTube lässt Apps ohne Anmeldung kurz warten. Das Modul wartet jetzt 5 s (dann 8 s) und fragt neu – statt sofort aufzugeben. Private, kostenpflichtige, alters- oder ländergesperrte Videos sind davon ausgenommen.
@@ -117,7 +121,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.15
+1.16
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1052,6 +1056,12 @@ class Laden : Downloader() {
         request.headers().forEach { (k, werte) ->
             if (k.equals("Accept-Encoding", ignoreCase = true)) return@forEach
             con.setRequestProperty(k, werte.joinToString(", "))
+        }
+        // 🇩🇪 1.16: Sprache Deutsch bei JEDER Anfrage – sonst liefert YouTube Kanal-Titel teils automatisch übersetzt (englisch)
+        if (con.getRequestProperty("Accept-Language").isNullOrBlank()) con.setRequestProperty("Accept-Language", "de-DE,de;q=0.9")
+        if (url.contains("youtube.com") || url.contains("youtu.be")) {
+            val alt = con.getRequestProperty("Cookie")
+            if (alt?.contains("PREF=") != true) con.setRequestProperty("Cookie", if (alt.isNullOrBlank()) "PREF=hl=de&gl=DE" else "$alt; PREF=hl=de&gl=DE")
         }
         // Konto/Captcha-Cookies ERGÄNZEN – die eigenen Cookies der Bibliothek (z. B. Zustimmung) bleiben erhalten
         Konto.kopf(url).forEach { (k, v) ->
