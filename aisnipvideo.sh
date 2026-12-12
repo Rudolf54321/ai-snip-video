@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.16 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.17 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.17 – Download in allen Qualitäten
+
+- ⬇ Das Modul meldet jetzt **alle Bildspuren** (144p bis 4K/8K, 60 fps, HDR) samt Dateigröße – AI Snip 3.78 bietet sie im Download-Menü an. Der Player bleibt wie bisher bei höchstens 1080p.
+
 ## Neu in Modul 1.16 – Kanalkarten auf Deutsch
 
 - 🇩🇪 **Auch in Kanalkarten Originaltitel:** Jede Anfrage an YouTube sagt jetzt „Deutsch, Deutschland“ (Sprachkopf + YouTube-Einstellung) – vorher wurden Kanalvideos teils automatisch ins Englische übersetzt.
@@ -121,7 +125,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.16
+1.17
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -2158,11 +2162,28 @@ object Werk {
         }
         o.put("video", video)
 
+        // ⬇ 1.17: Alle Bildspuren für den Download (144p … 4K/8K) mit Größe – ohne Manifest, der Player nutzt weiter „video“
+        val alle = JSONArray()
+        info.videoOnlyStreams.filter { it.isUrl }.forEach { s ->
+            val laenge = try {
+                s.itagItem?.contentLength ?: 0L
+            } catch (_: Exception) {
+                0L
+            }
+            alle.put(
+                JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("hoehe", s.height)
+                    .put("fps", s.fps).put("codec", s.codec ?: "").put("bitrate", s.bitrate).put("groesse", laenge)
+                    .put("aufloesung", s.resolution ?: "")
+            )
+        }
+        o.put("videoAlle", alle)
+
         // Nur Ton – auch für „🎧 Nur Ton“
         val ton = JSONArray()
         info.audioStreams.filter { it.isUrl }.forEach { s ->
             val j = JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("bitrate", s.averageBitrate)
                 .put("codec", s.codec ?: "").put("sprache", s.audioLocale?.toLanguageTag() ?: "")
+                .put("groesse", try { s.itagItem?.contentLength ?: 0L } catch (_: Exception) { 0L })
                 .put("spur", s.audioTrackName ?: "").put("typ", s.audioTrackType?.name ?: "")
             manifest(s.content, s.itagItem, s.deliveryMethod, dauer)?.let { j.put("manifest", it) }
             ton.put(j)
