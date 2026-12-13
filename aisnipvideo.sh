@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.17 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.18 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,10 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.18 – Beschreibung im Original
+
+- 🇩🇪 Die Videobeschreibung kommt jetzt in der **Originalfassung** – YouTube hatte sie teils automatisch übersetzt (z. B. ins Englische).
+
 ## Neu in Modul 1.17 – Download in allen Qualitäten
 
 - ⬇ Das Modul meldet jetzt **alle Bildspuren** (144p bis 4K/8K, 60 fps, HDR) samt Dateigröße – AI Snip 3.78 bietet sie im Download-Menü an. Der Player bleibt wie bisher bei höchstens 1080p.
@@ -125,7 +129,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.17
+1.18
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1476,6 +1480,29 @@ object Suche {
 
     private fun version(): String = VERSION
 
+    /**
+     * 1.18: Original-Beschreibung (videoDetails.shortDescription) – YouTube übersetzt die angezeigte Beschreibung
+     * sonst teils automatisch (z. B. ins Englische). null = nicht ermittelbar.
+     */
+    fun originalBeschreibung(videoId: String): String? = try {
+        val v = version()
+        val koerper = JSONObject().put("videoId", videoId).put(
+            "context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", "de").put("gl", "DE"))
+        )
+        val kopf = mapOf(
+            "Content-Type" to listOf("application/json"),
+            "Origin" to listOf("https://www.youtube.com"),
+            "X-YouTube-Client-Name" to listOf("1"),
+            "X-YouTube-Client-Version" to listOf(v),
+            "Cookie" to listOf("SOCS=CAI; CONSENT=PENDING+999")
+        )
+        val a = NewPipe.getDownloader().post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", kopf, koerper.toString().toByteArray())
+        if (a.responseCode() >= 400) null
+        else JSONObject(a.responseBody() ?: "{}").optJSONObject("videoDetails")?.optString("shortDescription")?.takeIf { it.isNotBlank() }
+    } catch (_: Throwable) {
+        null
+    }
+
     private fun anfrage(koerper: JSONObject): JSONObject {
         val v = version()
         koerper.put(
@@ -2133,6 +2160,13 @@ object Werk {
             .put("aufrufe", info.viewCount)
             .put("likes", info.likeCount)
             .put("beschreibung", htmlText(info.description?.content ?: ""))
+        // 1.18: Original statt automatisch übersetzter Beschreibung
+        try {
+            val id = info.id
+            if (!id.isNullOrBlank()) Suche.originalBeschreibung(id)?.let { o.put("beschreibung", it) }
+        } catch (_: Throwable) {
+        }
+        o
             .put("hls", info.hlsUrl ?: "").put("dash", info.dashMpdUrl ?: "")
             .put("netz", netz).put("konto", konto)
             // Kopfzeilen, die der Player beim Abspielen schicken sollte
