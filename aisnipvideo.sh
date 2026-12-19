@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.18 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.19 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,11 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.19 – Titel in deiner Sprache, auch mit Konto
+
+- 🌍 **Keine englischen Titel mehr bei deutschen Kanälen:** Mit angemeldetem Google-Konto gewann bisher die Kontosprache (z. B. Englisch) – YouTube zeigte dann automatisch übersetzte Titel (z. B. bei NIUS). Jetzt legt das Modul die Sprache **nach** den Konto-Cookies fest.
+- 🌍 Die Sprache kommt jetzt von AI Snip (App-Sprache aus der Einrichtung) – Grundlage für spätere Sprachpakete. Standard: Deutsch.
+
 ## Neu in Modul 1.18 – Beschreibung im Original
 
 - 🇩🇪 Die Videobeschreibung kommt jetzt in der **Originalfassung** – YouTube hatte sie teils automatisch übersetzt (z. B. ins Englische).
@@ -129,7 +134,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.18
+1.19
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -449,7 +454,7 @@ object Chat {
 
     private fun beginnen(url: String): JSONObject {
         val id = videoId(url) ?: throw Werk.Fehler("unbekannt", "Keine Video-Adresse")
-        val antwort = NewPipe.getDownloader().get("https://www.youtube.com/watch?v=$id&hl=de&gl=DE", KOPF)
+        val antwort = NewPipe.getDownloader().get("https://www.youtube.com/watch?v=$id&hl=${Sprache.hl}&gl=${Sprache.gl}", KOPF)
         val seite = antwort.responseBody() ?: ""
         // Seitendaten als echtes JSON lesen (wie PipePipe), nicht per Textfenster raten
         val daten = seitenDaten(seite)
@@ -474,7 +479,7 @@ object Chat {
         val version = a.optString("version").ifBlank { "2.20251201.00.00" }
         val key = a.optString("key")
         val koerper = JSONObject()
-            .put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", version).put("hl", "de").put("gl", "DE")))
+            .put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", version).put("hl", Sprache.hl).put("gl", Sprache.gl)))
             .put("continuation", a.optString("weiter"))
         if (replay) koerper.put("currentPlayerState", JSONObject().put("playerOffsetMs", a.optLong("ms").toString()))
         val ziel = "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat" + (if (replay) "_replay" else "") +
@@ -1066,15 +1071,17 @@ class Laden : Downloader() {
             con.setRequestProperty(k, werte.joinToString(", "))
         }
         // 🇩🇪 1.16: Sprache Deutsch bei JEDER Anfrage – sonst liefert YouTube Kanal-Titel teils automatisch übersetzt (englisch)
-        if (con.getRequestProperty("Accept-Language").isNullOrBlank()) con.setRequestProperty("Accept-Language", "de-DE,de;q=0.9")
-        if (url.contains("youtube.com") || url.contains("youtu.be")) {
-            val alt = con.getRequestProperty("Cookie")
-            if (alt?.contains("PREF=") != true) con.setRequestProperty("Cookie", if (alt.isNullOrBlank()) "PREF=hl=de&gl=DE" else "$alt; PREF=hl=de&gl=DE")
-        }
+        // 🌍 1.19: Sprache aus AI Snip (App-Sprache) statt fest Deutsch
+        if (con.getRequestProperty("Accept-Language").isNullOrBlank()) con.setRequestProperty("Accept-Language", Sprache.acceptLanguage())
         // Konto/Captcha-Cookies ERGÄNZEN – die eigenen Cookies der Bibliothek (z. B. Zustimmung) bleiben erhalten
         Konto.kopf(url).forEach { (k, v) ->
             val alt = if (k.equals("Cookie", ignoreCase = true)) con.getRequestProperty("Cookie") else null
             con.setRequestProperty(k, if (alt.isNullOrBlank()) v else "$alt; $v")
+        }
+        // 🌍 1.19: ERST NACH den Konto-Cookies die Sprache festlegen – sonst gewann das PREF des Google-Kontos (z. B. hl=en)
+        // und YouTube zeigte automatisch übersetzte Titel (z. B. NIUS auf Englisch)
+        if (url.contains("youtube.com") || url.contains("youtu.be")) {
+            con.setRequestProperty("Cookie", Sprache.prefSetzen(con.getRequestProperty("Cookie").orEmpty()))
         }
         val daten = request.dataToSend()
         if (daten != null) {
@@ -1182,6 +1189,8 @@ class Schnittstelle : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val json = try {
             Werk.init(context!!)
+            // 🌍 1.19: App-Sprache von AI Snip (ältere AI-Snip-Versionen schicken nichts → Deutsch)
+            Sprache.setzen(extras?.getString("hl"), extras?.getString("gl"))
             when (method) {
                 "info" -> Werk.info()
                 "suche" -> Werk.suche(
@@ -1222,6 +1231,62 @@ class Schnittstelle : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, s: String?, a: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<out String>?): Int = 0
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/Sprache.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/Sprache.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip.video
+
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.localization.ContentCountry
+import org.schabi.newpipe.extractor.localization.Localization
+
+/**
+ * 🌍 1.19: EINE Spracheinstellung für alle YouTube-Anfragen – kommt von AI Snip (App-Sprache aus dem Einrichtungs-Wizard).
+ * Standard Deutsch/Deutschland. Spätere Sprachpakete stellen nur diese Werte um.
+ */
+object Sprache {
+    @Volatile
+    var hl = "de"
+        private set
+    @Volatile
+    var gl = "DE"
+        private set
+
+    /** Von AI Snip mitgeschickt (Extras „hl“/„gl“) – bei Änderung NewPipe neu einstellen */
+    fun setzen(neuHl: String?, neuGl: String?) {
+        val h = neuHl?.trim()?.takeIf { Regex("^[a-z]{2}(-[A-Z]{2})?$").matches(it) } ?: return
+        val g = neuGl?.trim()?.uppercase()?.takeIf { Regex("^[A-Z]{2}$").matches(it) } ?: gl
+        if (h == hl && g == gl) return
+        hl = h
+        gl = g
+        try {
+            NewPipe.setupLocalization(Localization(h.substringBefore('-')), ContentCountry(g))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun acceptLanguage() = "${hl.substringBefore('-')}-$gl,${hl.substringBefore('-')};q=0.9"
+
+    /**
+     * Cookie-Kopf bereinigen: Konto- oder Captcha-Cookies bringen oft ein eigenes PREF mit (z. B. hl=en der Kontosprache) –
+     * das hat bisher gewonnen und YouTube lieferte übersetzte Titel. Jetzt: genau EIN PREF, andere Felder bleiben, hl/gl erzwungen.
+     */
+    fun prefSetzen(cookie: String): String {
+        val teile = cookie.split(';').map { it.trim() }.filter { it.isNotBlank() }
+        val felder = linkedMapOf<String, String>()
+        teile.filter { it.startsWith("PREF=") }.forEach { p ->
+            p.removePrefix("PREF=").split('&').filter { it.contains('=') }.forEach { f ->
+                val k = f.substringBefore('=')
+                if (k != "hl" && k != "gl") felder[k] = f.substringAfter('=')
+            }
+        }
+        felder["hl"] = hl
+        felder["gl"] = gl
+        val pref = "PREF=" + felder.entries.joinToString("&") { "${it.key}=${it.value}" }
+        return (teile.filter { !it.startsWith("PREF=") } + pref).joinToString("; ")
+    }
 }
 AISNIP_EOF
 
@@ -1487,7 +1552,7 @@ object Suche {
     fun originalBeschreibung(videoId: String): String? = try {
         val v = version()
         val koerper = JSONObject().put("videoId", videoId).put(
-            "context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", "de").put("gl", "DE"))
+            "context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", Sprache.hl).put("gl", Sprache.gl))
         )
         val kopf = mapOf(
             "Content-Type" to listOf("application/json"),
@@ -1507,7 +1572,7 @@ object Suche {
         val v = version()
         koerper.put(
             "context", JSONObject().put(
-                "client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", "de").put("gl", "DE")
+                "client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", Sprache.hl).put("gl", Sprache.gl)
             )
         )
         val kopf = mapOf(
@@ -1756,7 +1821,7 @@ object Werk {
             app = ctx.applicationContext
             Konto.init(app)
             // 1.14: nur „de“ – YouTube kennt „de-DE“ nicht und antwortete englisch (übersetzte Titel)
-            NewPipe.init(Laden(), Localization("de"), ContentCountry("DE"))
+            NewPipe.init(Laden(), Localization(Sprache.hl.substringBefore('-')), ContentCountry(Sprache.gl))
             bereit = true
         }
     }
