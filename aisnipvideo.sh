@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.19 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.20 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,14 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.20 – YouTube-Sperre wirklich lösen
+
+- 🐞 **Captcha-Fenster:** Es zeigt jetzt genau das gesperrte Video und schließt sich erst, wenn es wirklich geht. Vorher war es sofort wieder zu.
+- **Andere Wege im selben Fenster:** 🔑 Anmelden, 📶 Mobilfunk, ▶ Hier ansehen.
+- **Der Weg, der zuletzt ging, wird gemerkt:** Nach einer Sperre im WLAN fragt das Modul 15 Minuten lang gleich über Mobilfunk, ohne Wartezeit.
+- Gelöste Captchas laufen ohne Konto weiter. Das Konto wird nur benutzt, wenn es nötig ist.
+- AI Snip bekommt für das Protokoll genaue Angaben, was versucht wurde.
+
 ## Neu in Modul 1.19 – Titel in deiner Sprache, auch mit Konto
 
 - 🌍 **Keine englischen Titel mehr bei deutschen Kanälen:** Mit angemeldetem Google-Konto gewann bisher die Kontosprache (z. B. Englisch) – YouTube zeigte dann automatisch übersetzte Titel (z. B. bei NIUS). Jetzt legt das Modul die Sprache **nach** den Konto-Cookies fest.
@@ -134,7 +142,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.19
+1.20
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -280,6 +288,8 @@ package com.mishkarockheart.aisnip.video
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -296,19 +306,33 @@ import androidx.core.view.WindowInsetsCompat
 /**
  * Echte Google-/YouTube-Seite in einem kleinen Browser:
  *  - art = "konto": bei YouTube anmelden (am besten mit einem Zweitkonto)
- *  - art = "captcha": „Ich bin kein Roboter“ lösen – ganz ohne Konto
- * Die Cookies landen verschlüsselt nur im Modul. AI Snip sieht weder Passwort noch Cookies.
+ *  - art = "captcha": die Sperre lösen. 1.20: „url“ = das gesperrte Video. Das Fenster zeigt genau dieses Video und schließt sich erst, wenn das Modul
+ *    es wirklich laden kann (vorher: YouTube-Startseite, sofort wieder zu, gelöst war nichts).
+ * Die Cookies landen verschlüsselt nur im Modul. AI Snip sieht weder Passwort noch Cookies, nur [Konto.freigabeUm].
  */
 class Anmelden : ComponentActivity() {
     private lateinit var web: WebView
+    private lateinit var hinweis: TextView
     private var art = "konto"
+    private var video = ""
     private var fertig = false
+
+    // ---- Prüfen, ob die Sperre weg ist ----
+    private val takt = Handler(Looper.getMainLooper())
+    @Volatile
+    private var prueft = false
+    private var geprueftUm = 0L
+    private var geprueftMit = ""
+    private var vonSelbst = 0
+    /** ▶ Hier ansehen: das Fenster bleibt offen, bis der Nutzer es schließt */
+    private var bleiben = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Konto.init(this)
         art = intent.getStringExtra("art") ?: "konto"
+        video = intent.getStringExtra("url").orEmpty()
 
         val dunkel = Color.parseColor("#FF15131C")
         val kopf = LinearLayout(this).apply {
@@ -317,18 +341,14 @@ class Anmelden : ComponentActivity() {
             setBackgroundColor(Color.parseColor("#FF2A2440"))
             setPadding(32, 24, 16, 24)
         }
-        val hinweis = TextView(this).apply {
-            text = if (art == "captcha") "🤖 Captcha lösen – danach „Fertig“ tippen"
+        hinweis = TextView(this).apply {
+            text = if (art == "captcha") "🤖 YouTube prüft gerade. Bitte lösen – das Fenster schließt sich von selbst, sobald das Video geht."
             else "🔑 Bei YouTube anmelden – am besten mit einem Zweitkonto"
             setTextColor(Color.WHITE)
             textSize = 15f
         }
-        val knopf = Button(this).apply {
-            text = "Fertig"
-            setOnClickListener { pruefen(true) }
-        }
         kopf.addView(hinweis, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        kopf.addView(knopf)
+        kopf.addView(knopf("Fertig") { if (art == "captcha") testen(true) else pruefen(true) })
 
         web = WebView(this)
         val cm = CookieManager.getInstance()
@@ -346,7 +366,7 @@ class Anmelden : ComponentActivity() {
             .replace("; wv", "").replace(Regex("Version/\\d+(\\.\\d+)* "), "")
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
-                pruefen(false)
+                if (art == "captcha") testen(false) else pruefen(false)
             }
         }
 
@@ -354,8 +374,25 @@ class Anmelden : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(dunkel)
             addView(kopf)
-            addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
+        if (art == "captcha") {
+            // Hilft das Lösen nicht: andere Wege im selben Fenster
+            val wege = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(Color.parseColor("#FF2A2440"))
+                setPadding(16, 0, 16, 16)
+            }
+            fun dazu(b: Button) = wege.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            dazu(knopf("🔑 Anmelden") { web.loadUrl(ANMELDEN) })
+            dazu(knopf("📶 Mobilfunk") { mobilfunk() })
+            dazu(knopf("▶ Hier ansehen") {
+                bleiben = true
+                hinweis.text = "▶ Das Video läuft hier auf der YouTube-Seite. Mit „Zurück“ schließt du das Fenster."
+                if (!istVideoSeite(web.url)) web.loadUrl(videoSeite())
+            })
+            wurzel.addView(wege)
+        }
+        wurzel.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         ViewCompat.setOnApplyWindowInsetsListener(wurzel) { v, ins ->
             val r = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
             v.setPadding(r.left, r.top, r.right, r.bottom)
@@ -364,63 +401,165 @@ class Anmelden : ComponentActivity() {
         setContentView(wurzel)
 
         web.loadUrl(
-            if (art == "captcha") "https://www.youtube.com/"
-            else "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&hl=de" +
-                "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26hl%3Dde%26next%3Dhttps%253A%252F%252Fm.youtube.com%252F"
+            if (art != "captcha") ANMELDEN
+            // hat Google auf seine Prüfseite umgeleitet, genau diese zeigen
+            else Konto.pruefSeite.ifBlank { videoSeite() }
         )
+        if (art == "captcha") takt.postDelayed(schauen, 3_000)
     }
 
-    /** Angemeldet bzw. Captcha gelöst? Dann speichern und schließen. */
-    private fun pruefen(vonHand: Boolean) {
-        if (fertig) return
-        val cookies = (CookieManager.getInstance().getCookie("https://www.youtube.com") ?: "")
-        if (art == "konto") {
-            if (cookies.contains("SAPISID=")) {
-                fertig = true
-                Konto.kontoSpeichern(cookies)
-                Konto.letzterFehler = ""
-                Toast.makeText(this, "🔑 Angemeldet – teste das Konto …", Toast.LENGTH_SHORT).show()
-                // Gleich ehrlich prüfen, ob es mit dem Konto klappt
-                Thread {
-                    val r = Werk.kontoTesten(this)
-                    runOnUiThread {
-                        Toast.makeText(
-                            this,
-                            if (r == "ok") "✅ Angemeldet und getestet – das Konto wird nur bei einer Sperre benutzt"
-                            else "⚠ Angemeldet, aber YouTube sperrt auch mit Konto ($r). Captcha lösen oder später nochmal.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        setResult(RESULT_OK)
-                        finish()
-                    }
-                }.start()
-            } else if (vonHand) {
-                Toast.makeText(this, "Noch nicht angemeldet", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            val url = web.url ?: ""
-            if (vonHand || (!url.contains("sorry") && cookies.isNotBlank() && url.contains("youtube.com"))) {
-                if (cookies.isBlank()) {
-                    if (vonHand) Toast.makeText(this, "Noch keine Bestätigung", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                fertig = true
-                // Die Freigabe (GOOGLE_ABUSE_EXEMPTION) setzt Google auf google.com – mitnehmen
-                val google = CookieManager.getInstance().getCookie("https://www.google.com") ?: ""
-                val freigabe = google.split(';').map { it.trim() }.filter { it.startsWith("GOOGLE_ABUSE_EXEMPTION=") }
-                Konto.captchaSpeichern((listOf(cookies) + freigabe).joinToString("; "))
-                Konto.letzterFehler = ""
-                Toast.makeText(this, "✅ Captcha gespeichert", Toast.LENGTH_SHORT).show()
-                setResult(RESULT_OK)
-                finish()
-            }
+    private fun knopf(t: String, tun: () -> Unit) = Button(this).apply {
+        text = t
+        isAllCaps = false
+        textSize = 13f
+        setOnClickListener { tun() }
+    }
+
+    private fun videoSeite(): String {
+        val id = Regex("(?:v=|youtu\\.be/|shorts/|embed/|live/)([\\w-]{11})").find(video)?.groupValues?.get(1)
+        return if (id == null) "https://m.youtube.com/" else "https://m.youtube.com/watch?v=$id"
+    }
+
+    private fun istVideoSeite(u: String?) = u != null && "youtube.com/watch" in u
+
+    private fun cookies() = CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
+
+    /** YouTube wechselt Seiten oft ohne neues Laden – darum alle 3 s nachsehen, ob sich die Cookies geändert haben */
+    private val schauen = object : Runnable {
+        override fun run() {
+            if (fertig || isFinishing) return
+            testen(false)
+            takt.postDelayed(this, 3_000)
         }
     }
 
+    /**
+     * Kann das Modul das Video jetzt laden? Von selbst nur, wenn sich seit der letzten Prüfung etwas geändert hat, höchstens alle 8 s und 8-mal –
+     * jede Prüfung ist selbst eine Anfrage an YouTube.
+     */
+    private fun testen(vonHand: Boolean) {
+        if (fertig || prueft || !vonHand && bleiben) return
+        val c = cookies()
+        val seite = web.url.orEmpty()
+        val jetzt = System.currentTimeMillis()
+        if (!vonHand) {
+            if ("youtube.com" !in seite.substringBefore('?') || c.isBlank() || c == geprueftMit || jetzt - geprueftUm < 8_000 || vonSelbst >= 8) return
+            vonSelbst++
+        }
+        prueft = true
+        geprueftUm = jetzt
+        geprueftMit = c
+        if (vonHand) hinweis.text = "⏳ Prüft, ob das Video jetzt geht …"
+        // Die Freigabe (GOOGLE_ABUSE_EXEMPTION) setzt Google auf google.com – mitnehmen
+        val freigabe = CookieManager.getInstance().getCookie("https://www.google.com").orEmpty().split(';').map { it.trim() }.filter { it.startsWith("GOOGLE_ABUSE_EXEMPTION=") }
+        Thread {
+            val altCaptcha = Konto.captcha
+            val altKonto = Konto.konto
+            var r = "sonst"
+            var mitKonto = false
+            try {
+                // 1. nur mit der Freigabe, ohne Konto
+                Konto.captchaSpeichern((listOf(Konto.ohneAnmeldung(c)) + freigabe).filter { it.isNotBlank() }.joinToString("; "))
+                r = Werk.geht(this, video, mitKonto = false)
+                // 2. im Fenster angemeldet → mit diesem Konto
+                if (r != "ok" && "SAPISID=" in c) {
+                    Konto.kontoSpeichern(c)
+                    r = Werk.geht(this, video, mitKonto = true)
+                    mitKonto = r == "ok"
+                }
+            } catch (_: Throwable) {
+                r = "sonst"
+            }
+            if (r != "ok") {
+                Konto.captchaSpeichern(altCaptcha)
+                if (altKonto.isNotBlank()) Konto.kontoSpeichern(altKonto)
+            } else if (mitKonto) {
+                Konto.ruheBis = 0L
+                Konto.letzteProbe = System.currentTimeMillis()
+                Konto.aktiv = true
+            }
+            runOnUiThread {
+                prueft = false
+                if (isFinishing) return@runOnUiThread
+                if (r == "ok") geloest(if (mitKonto) "✅ Gelöst – mit deinem Konto" else "✅ Gelöst – das Video startet")
+                else if (vonHand) hinweis.text = when (r) {
+                    "netz" -> "⚠ Kein Internet."
+                    else -> "⚠ YouTube sperrt noch. Captcha lösen, anmelden oder über Mobilfunk versuchen."
+                }
+            }
+        }.start()
+    }
+
+    /** 📶 Klappt es über Mobilfunk? Dann fragt das Modul 15 Minuten lang gleich dort */
+    private fun mobilfunk() {
+        if (prueft || fertig) return
+        prueft = true
+        hinweis.text = "📶 Versucht es über Mobilfunk …"
+        Netz.nochmalSuchen()
+        Thread {
+            val r = try { Werk.geht(this, video, mitKonto = false, mobil = true) } catch (_: Throwable) { "sonst" }
+            if (r == "ok") Werk.mobilMerken()
+            runOnUiThread {
+                prueft = false
+                if (isFinishing) return@runOnUiThread
+                if (r == "ok") geloest("📶 Geht über Mobilfunk – das Video startet")
+                else hinweis.text = if (r == "kein") "⚠ Kein Mobilfunk. Sind mobile Daten an und der Flugmodus aus?" else "⚠ Auch über Mobilfunk gesperrt. Captcha lösen oder anmelden."
+            }
+        }.start()
+    }
+
+    private fun geloest(text: String) {
+        fertig = true
+        Konto.letzterFehler = ""
+        Konto.pruefSeite = ""
+        Konto.freigabeUm = System.currentTimeMillis()
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+        setResult(RESULT_OK)
+        finish()
+    }
+
+    /** art = "konto": angemeldet? Dann speichern und schließen. */
+    private fun pruefen(vonHand: Boolean) {
+        if (fertig) return
+        val c = cookies()
+        if ("SAPISID=" !in c) {
+            if (vonHand) Toast.makeText(this, "Noch nicht angemeldet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        fertig = true
+        Konto.kontoSpeichern(c)
+        Konto.letzterFehler = ""
+        Toast.makeText(this, "🔑 Angemeldet – teste das Konto …", Toast.LENGTH_SHORT).show()
+        // Gleich ehrlich prüfen, ob es mit dem Konto klappt
+        Thread {
+            val r = Werk.kontoTesten(this)
+            if (r == "ok") {
+                Konto.ruheBis = 0L
+                Konto.freigabeUm = System.currentTimeMillis()
+            }
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    if (r == "ok") "✅ Angemeldet und getestet – das Konto wird nur bei einer Sperre benutzt"
+                    else "⚠ Angemeldet, aber YouTube sperrt auch mit Konto ($r). Captcha lösen oder später nochmal.",
+                    Toast.LENGTH_LONG
+                ).show()
+                setResult(RESULT_OK)
+                finish()
+            }
+        }.start()
+    }
+
     override fun onDestroy() {
+        takt.removeCallbacks(schauen)
         CookieManager.getInstance().flush()
         web.destroy()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val ANMELDEN = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&hl=de" +
+            "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26hl%3Dde%26next%3Dhttps%253A%252F%252Fm.youtube.com%252F"
     }
 }
 AISNIP_EOF
@@ -932,6 +1071,20 @@ object Konto {
         get() = sp.getLong("probe", 0L)
         set(v) = sp.edit().putLong("probe", v).apply()
 
+    /** 1.20: Bis dahin zuerst über Mobilfunk fragen – im WLAN hat YouTube gerade gesperrt, sonst kostet jedes Video erst einen Fehlversuch */
+    var mobilZuerstBis: Long
+        get() = sp.getLong("mobilZuerst", 0L)
+        set(v) = sp.edit().putLong("mobilZuerst", v).apply()
+
+    /** 1.20: Wann das Fenster zuletzt eine Sperre wirklich gelöst hat – AI Snip startet das Video danach von selbst */
+    var freigabeUm: Long
+        get() = sp.getLong("freigabe", 0L)
+        set(v) = sp.edit().putLong("freigabe", v).commit().let { }
+
+    /** 1.20: Adresse der Google-Prüfung („…/sorry/…“), falls YouTube dorthin umgeleitet hat */
+    @Volatile
+    var pruefSeite = ""
+
     /** Letzter Fehler (für die Statusseite): bot · captcha · netz … */
     var letzterFehler: String
         get() = sp.getString("fehler", "") ?: ""
@@ -946,6 +1099,16 @@ object Konto {
         captchaCookies = cookies
         sp.edit().putString("captcha", Tresor.zu(cookies)).apply()
     }
+
+    val captcha: String get() = captchaCookies
+    val konto: String get() = kontoCookies
+
+    /** 1.20: nur die Freigabe, ohne Anmelde-Cookies – sonst liefe das Konto ständig mit statt nur bei einer Sperre */
+    fun ohneAnmeldung(cookies: String): String = cookies.split(';').map { it.trim() }.filter { c ->
+        val n = c.substringBefore('=')
+        n.isNotEmpty() && n !in ANMELDUNG && !n.contains("PSID") && !n.contains("PAPISID")
+    }.joinToString("; ")
+    private val ANMELDUNG = setOf("SID", "HSID", "SSID", "APISID", "SAPISID", "SIDCC", "LOGIN_INFO")
 
     /** Abmelden & löschen */
     fun abmelden() {
@@ -1101,6 +1264,7 @@ class Laden : Downloader() {
         val kopf = con.headerFields.filterKeys { it != null }.mapKeys { it.key!! }
         val zuletzt = con.url.toString()
         // YouTube leitet bei Sperren auf google.com/sorry/ um → wie 429 behandeln
+        if (zuletzt.contains("google.com/sorry")) Konto.pruefSeite = zuletzt
         if (zuletzt.contains("google.com/sorry")) throw ReCaptchaException("reCaptcha Challenge requested", zuletzt)
         return Response(code, con.responseMessage ?: "", kopf, text, zuletzt)
     }
@@ -1118,9 +1282,15 @@ object Netz {
         return c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
+    /** 1.20: gerade kein Mobilfunk (Daten aus, Flugmodus) → eine Minute nicht wieder 8 s darauf warten */
+    @Volatile
+    private var keinNetzBis = 0L
+    fun nochmalSuchen() { keinNetzBis = 0L }
+
     /** [block] über Mobilfunk ausführen – null, wenn kein Mobilfunk verfügbar ist */
     @Synchronized
     fun <T> mitMobil(ctx: Context, block: () -> T): T? {
+        if (System.currentTimeMillis() < keinNetzBis) return null
         val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return null
         val anfrage = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
@@ -1136,7 +1306,10 @@ object Netz {
         }
         return try {
             cm.requestNetwork(anfrage, rueckruf)
-            if (!warten.await(8, TimeUnit.SECONDS)) return null
+            if (!warten.await(8, TimeUnit.SECONDS)) {
+                keinNetzBis = System.currentTimeMillis() + 60_000L
+                return null
+            }
             mobil = gefunden
             block()
         } finally {
@@ -1180,6 +1353,9 @@ import android.os.Bundle
  *  - "suche" extras "filter" = JSON (zeit, laenge, art, sort, hd, k4, untertitel, kategorie) → kombinierte Filter,
  *    Kanal-Treffer „kanaele“, 🎵 Musik mit „alben“ – ab 1.12 (API 7)
  *  - "playlist" arg=URL   → alle Titel einer Playlist / eines Albums (+ "weiter") – ab 1.12 (API 7)
+ *
+ *  - ab 1.20 (API 8): „info“ meldet „freigabe“ (Zeit der letzten gelösten Sperre), Fehler tragen „wege“ (was versucht wurde);
+ *    Fenster [Anmelden] mit art=captcha und url=<gesperrtes Video>
  *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
  */
@@ -1805,7 +1981,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 7
+    const val API = 8
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -1827,7 +2003,8 @@ object Werk {
     }
 
     // ---------- Fehler ----------
-    class Fehler(val art: String, val text: String) : Exception(text)
+    /** [wege] (1.20) = was versucht wurde: „WLAN: bot · Mobilfunk: kein Netz · Konto: ruht bis 15:20“ – fürs Protokoll */
+    class Fehler(val art: String, val text: String, val wege: String = "") : Exception(text)
 
     /** Fehlerart aus der Ausnahme (über Klassennamen – unabhängig von Bibliotheks-Versionen) */
     fun art(e: Throwable): String {
@@ -1889,18 +2066,34 @@ object Werk {
      */
     private fun <T> mitStufen(block: () -> T): Triple<T, String, Boolean> {
         probe()
+        val wege = ArrayList<String>()
+        /** Stufe 1: anderes Netz (andere Internet-Adresse); null = ging nicht */
+        fun ueberMobil(): T? {
+            try {
+                Netz.mitMobil(app) { block() }?.let { return it }
+                wege += "Mobilfunk: kein Netz"
+            } catch (e2: Exception) {
+                if (!gesperrt(e2)) throw e2
+                wege += "Mobilfunk: " + art(e2)
+            }
+            return null
+        }
+        // 1.20: war das WLAN gerade gesperrt, gleich den Weg nehmen, der zuletzt ging
+        var mobilSchon = false
+        if (Konto.mobilVersuch && System.currentTimeMillis() < Konto.mobilZuerstBis && Netz.imWlan(app)) {
+            mobilSchon = true
+            ueberMobil()?.let { return Triple(it, "mobil", Konto.aktiv) }
+            Konto.mobilZuerstBis = 0L
+        }
         try {
             return Triple(block(), "normal", Konto.aktiv)
         } catch (e: Exception) {
             if (!gesperrt(e)) throw e
             Konto.letzterFehler = art(e)
-            // Stufe 1: anderes Netz (andere Internet-Adresse)
-            if (Konto.mobilVersuch && Netz.imWlan(app)) {
-                try {
-                    Netz.mitMobil(app) { block() }?.let { return Triple(it, "mobil", Konto.aktiv) }
-                } catch (e2: Exception) {
-                    if (!gesperrt(e2)) throw e2
-                }
+            wege += (if (Netz.imWlan(app)) "WLAN: " else "Netz: ") + art(e) + (if (Konto.aktiv) " (mit Konto)" else "")
+            if (!mobilSchon && Konto.mobilVersuch && Netz.imWlan(app)) ueberMobil()?.let {
+                Konto.mobilZuerstBis = System.currentTimeMillis() + MOBIL_ZUERST_MS
+                return Triple(it, "mobil", Konto.aktiv)
             }
             // Stufe 2: Konto, falls hinterlegt und noch nicht aktiv
             if (Konto.da && !Konto.aktiv && System.currentTimeMillis() > Konto.ruheBis) {
@@ -1913,17 +2106,45 @@ object Werk {
                     // Auch mit Konto gesperrt: Konto 30 Min. in Ruhe lassen (schützt es vor weiteren Sperren)
                     Konto.aktiv = false
                     Konto.ruheBis = System.currentTimeMillis() + 30 * 60_000L
-                    throw Fehler(art(e3), "YouTube sperrt gerade – auch mit Konto. Captcha lösen oder in 30 Min. nochmal")
+                    wege += "Konto: " + art(e3)
+                    throw Fehler(art(e3), "YouTube sperrt gerade – auch mit Konto. Captcha lösen oder in 30 Min. nochmal", wege.joinToString(" · "))
                 }
             }
+            if (!Konto.da) wege += "Konto: keins"
+            else if (System.currentTimeMillis() < Konto.ruheBis) wege += "Konto: ruht bis " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date(Konto.ruheBis))
             throw Fehler(
                 art(e),
                 if (art(e) == "captcha") "YouTube möchte ein Captcha – im Modul „🤖 Captcha lösen“"
                 else if (Konto.da) "YouTube sperrt gerade – bitte später nochmal"
-                else "YouTube sperrt gerade – „🔑 Anmelden“ hilft"
+                else "YouTube sperrt gerade – „🔑 Anmelden“ hilft",
+                wege.joinToString(" · ")
             )
         }
     }
+
+    private const val MOBIL_ZUERST_MS = 15 * 60_000L
+
+    /**
+     * 1.20: Lässt YouTube dieses Video jetzt durch? „ok“ oder „bot“/„captcha“/„netz“. Ist das Video selbst weg (privat, gelöscht …), ist die Sperre trotzdem gelöst.
+     * [mobil] = über Mobilfunk („kein“ = nicht verfügbar)
+     */
+    fun geht(ctx: Context, url: String, mitKonto: Boolean, mobil: Boolean = false): String {
+        init(ctx)
+        val vorher = Konto.aktiv
+        if (vorher != mitKonto) Konto.aktiv = mitKonto
+        return try {
+            val u = url.ifBlank { TESTVIDEO }
+            if (mobil) Netz.mitMobil(app) { StreamInfo.getInfo(ServiceList.YouTube, u) } ?: return "kein"
+            else StreamInfo.getInfo(ServiceList.YouTube, u)
+            "ok"
+        } catch (e: Exception) {
+            art(e).let { if (it == "bot" || it == "captcha" || it == "netz") it else "ok" }
+        } finally {
+            if (vorher != mitKonto) Konto.aktiv = vorher
+        }
+    }
+
+    fun mobilMerken() { Konto.mobilVersuch = true; Konto.mobilZuerstBis = System.currentTimeMillis() + MOBIL_ZUERST_MS }
 
     /** Nach dem Anmelden: klappt ein Testvideo mit dem Konto? „ok“ oder die Fehlerart */
     fun kontoTesten(ctx: Context): String {
@@ -2347,13 +2568,14 @@ object Werk {
         .put("kontoDa", Konto.da).put("kontoAktiv", Konto.aktiv).put("kontoSeit", Konto.aktivSeit)
         .put("naechsteProbe", if (Konto.aktiv) Konto.letzteProbe + 2 * 3_600_000L else 0L)
         .put("mobilVersuch", Konto.mobilVersuch).put("letzterFehler", Konto.letzterFehler)
+        .put("freigabe", Konto.freigabeUm).put("mobilZuerstBis", Konto.mobilZuerstBis)
 
     fun fehlerJson(e: Throwable): JSONObject {
         val a = (e as? Fehler)?.art ?: art(e)
         if (a == "bot" || a == "captcha") Konto.letzterFehler = a
         return JSONObject().put("ok", false).put("api", API).put("fehler", a)
             .put("text", (e as? Fehler)?.text ?: (e.message ?: e.javaClass.simpleName).take(200))
-            .put("kontoDa", Konto.da)
+            .put("kontoDa", Konto.da).put("wege", (e as? Fehler)?.wege.orEmpty())
     }
 }
 AISNIP_EOF
