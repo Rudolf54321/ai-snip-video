@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.22 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.23 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,13 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.23 – Echte Titel statt Übersetzungen
+
+- 🌍 **Kanäle und ähnliche Videos** fragt das Modul jetzt selbst in deiner Sprache ab. Vorher ging das nur auf Englisch, und YouTube schickte automatisch übersetzte Titel.
+- Auch beim Abspielen kommt der Titel, den der Kanal geschrieben hat.
+- Weniger Anfragen: eine statt zwei je Kanal. Klappt der neue Weg nicht, geht es wie bisher weiter.
+- Gehört zu AI Snip 4.57.
+
 ## Neu in Modul 1.22 – Vorschaubilder auch bei einer Sperre
 
 - 🖼 **Vorschaubilder beim Spulen** gibt es jetzt auch, wenn YouTube sperrt und die Videoadresse über die unsichtbare Seite kommt.
@@ -155,7 +162,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.22
+1.23
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -2171,7 +2178,10 @@ object Suche {
      * 1.18: Original-Beschreibung (videoDetails.shortDescription) – YouTube übersetzt die angezeigte Beschreibung
      * sonst teils automatisch (z. B. ins Englische). null = nicht ermittelbar.
      */
-    fun originalBeschreibung(videoId: String): String? = try {
+    fun originalBeschreibung(videoId: String): String? = original(videoId)?.second?.takeIf { it.isNotBlank() }
+
+    /** 1.23: Titel und Beschreibung in einer Anfrage */
+    fun original(videoId: String): Pair<String, String>? = try {
         val v = version()
         val koerper = JSONObject().put("videoId", videoId).put(
             "context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", v).put("hl", Sprache.hl).put("gl", Sprache.gl))
@@ -2185,12 +2195,43 @@ object Suche {
         )
         val a = NewPipe.getDownloader().post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", kopf, koerper.toString().toByteArray())
         if (a.responseCode() >= 400) null
-        else JSONObject(a.responseBody() ?: "{}").optJSONObject("videoDetails")?.optString("shortDescription")?.takeIf { it.isNotBlank() }
+        else JSONObject(a.responseBody() ?: "{}").optJSONObject("videoDetails")?.let { it.optString("title") to it.optString("shortDescription") }
     } catch (_: Throwable) {
         null
     }
 
-    private fun anfrage(koerper: JSONObject): JSONObject {
+    /** 1.23: Kanal (neueste Videos) in EINER Anfrage und in der Sprache der App; null = Antwort nicht lesbar (dann NewPipe) */
+    fun kanalSeite(kanalUrl: String): JSONObject? {
+        val id = Regex("/channel/(UC[\\w-]{22})").find(kanalUrl)?.groupValues?.get(1)
+            ?: anfrage(JSONObject().put("url", kanalUrl), "navigation/resolve_url").optJSONObject("endpoint")?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.startsWith("UC") }
+            ?: return null
+        val j = anfrage(JSONObject().put("browseId", id).put("params", "EgZ2aWRlb3PyBgQKAjoA"), "browse")
+        val k = YtListe.kopf(j) ?: return null
+        val url = "https://www.youtube.com/channel/$id"
+        val (l, token) = YtListe.lesen(j, k.optString("name"), url)
+        // leere Liste kann auch „noch keine Videos“ heißen – das klärt der bisherige Weg
+        if (l.length() == 0) return null
+        return JSONObject().put("ok", true).put("api", Werk.API).put("name", k.optString("name")).put("bild", k.optString("bild")).put("abonnenten", k.optLong("abos", -1L))
+            .put("id", id).put("url", url).put("treffer", l).put("weiter", kanalMerkmal(token, k.optString("name"), url)).put("titelSicher", true)
+    }
+
+    private fun kanalMerkmal(token: String, name: String, url: String) = if (token.isBlank()) "" else android.util.Base64.encodeToString(
+        JSONObject().put("art", "kanal2").put("wert", url).put("name", name).put("c", token).toString().toByteArray(), android.util.Base64.NO_WRAP
+    )
+
+    fun kanalWeiter(m: JSONObject): JSONObject {
+        val (l, token) = YtListe.lesen(anfrage(JSONObject().put("continuation", m.optString("c")), "browse"), m.optString("name"), m.optString("wert"))
+        return JSONObject().put("ok", true).put("api", Werk.API).put("treffer", l).put("weiter", kanalMerkmal(token, m.optString("name"), m.optString("wert"))).put("titelSicher", true)
+    }
+
+    /** 1.23: „Ähnliche Videos“ ohne Videoauskunft (die sperrt YouTube zuerst); null = nichts Lesbares */
+    fun aehnlich(videoId: String): JSONObject? {
+        val (l, _) = YtListe.lesen(anfrage(JSONObject().put("videoId", videoId), "next"))
+        if (l.length() < 3) return null
+        return JSONObject().put("ok", true).put("api", Werk.API).put("treffer", l).put("titelSicher", true)
+    }
+
+    private fun anfrage(koerper: JSONObject, was: String = "search"): JSONObject {
         val v = version()
         koerper.put(
             "context", JSONObject().put(
@@ -2205,10 +2246,10 @@ object Suche {
             "Cookie" to listOf("SOCS=CAI; CONSENT=PENDING+999")
         )
         val a = NewPipe.getDownloader().post(
-            "https://www.youtube.com/youtubei/v1/search?prettyPrint=false", kopf, koerper.toString().toByteArray()
+            "https://www.youtube.com/youtubei/v1/$was?prettyPrint=false", kopf, koerper.toString().toByteArray()
         )
         if (a.responseCode() == 429) throw Werk.Fehler("bot", "YouTube bremst gerade (HTTP 429)")
-        if (a.responseCode() >= 400) throw Werk.Fehler("netz", "YouTube-Suche nicht erreichbar (HTTP ${a.responseCode()})")
+        if (a.responseCode() >= 400) throw Werk.Fehler("netz", (if (was == "search") "YouTube-Suche" else "YouTube") + " nicht erreichbar (HTTP ${a.responseCode()})")
         return JSONObject(a.responseBody() ?: "{}")
     }
 
@@ -2309,24 +2350,13 @@ object Suche {
                 is JSONArray -> for (i in 0 until x.length()) stapel.add(x.get(i))
             }
         }
-        reihe.take(max).forEach { v -> video(v)?.let { treffer.put(it) } }
+        reihe.take(max).forEach { v -> YtListe.video(v)?.let { treffer.put(it) } }
         val weiter = if (token.isBlank()) "" else android.util.Base64.encodeToString(
             JSONObject().put("art", "zsuche").put("wert", begriff).put("zeit", zeit).put("c", token).toString().toByteArray(),
             android.util.Base64.NO_WRAP
         )
         return JSONObject().put("ok", true).put("api", Werk.API).put("treffer", treffer).put("weiter", weiter).put("zeit", zeit)
-            .put("kanaele", kanaele)
-    }
-
-    /** „1,6 Mio. Abonnenten“, „12.400 Abonnenten“, „1.5M subscribers“ → Zahl (1.13: YouTube antwortet jetzt deutsch) */
-    private fun zahl(t: String): Long {
-        val m = Regex("([\\d.,]+)\\s*(Mio|Mrd|Tsd|[KkMmBb])?").find(t) ?: return -1L
-        val roh = m.groupValues[1].trimEnd('.', ',')
-        val f = when (m.groupValues[2].lowercase()) {
-            "k", "tsd" -> 1_000.0; "m", "mio" -> 1_000_000.0; "b", "mrd" -> 1_000_000_000.0; else -> 1.0
-        }
-        val n = (if (f == 1.0) roh.replace(Regex("[.,]"), "") else roh.replace(",", ".")).toDoubleOrNull() ?: return -1L
-        return (n * f).toLong()
+            .put("kanaele", kanaele).put("titelSicher", true)
     }
 
     /** 👤 Kanal-Treffer (oben in der Suche): id, Name, Bild, Abonnenten */
@@ -2336,66 +2366,12 @@ object Suche {
         var bild = if (bilder != null && bilder.length() > 0) bilder.getJSONObject(bilder.length() - 1).optString("url") else ""
         if (bild.startsWith("//")) bild = "https:$bild"
         // YouTube vertauscht je nach Kanal die Felder (@Name ↔ Abonnenten)
-        val a = text(c.optJSONObject("subscriberCountText"))
-        val b = text(c.optJSONObject("videoCountText"))
-        val abos = listOf(a, b).firstOrNull { it.contains("subscriber", true) || it.contains("Abo", true) }?.let { zahl(it) } ?: -1L
+        val a = YtListe.text(c.optJSONObject("subscriberCountText"))
+        val b = YtListe.text(c.optJSONObject("videoCountText"))
+        val abos = listOf(a, b).firstOrNull { it.contains("subscriber", true) || it.contains("Abo", true) }?.let { YtListe.zahl(it) } ?: -1L
         val handle = listOf(a, b).firstOrNull { it.startsWith("@") }.orEmpty()
-        return JSONObject().put("id", id).put("name", text(c.optJSONObject("title"))).put("bild", bild)
+        return JSONObject().put("id", id).put("name", YtListe.text(c.optJSONObject("title"))).put("bild", bild)
             .put("abos", abos).put("handle", handle).put("url", "https://www.youtube.com/channel/$id")
-    }
-
-    private fun text(o: JSONObject?): String {
-        if (o == null) return ""
-        o.optString("simpleText").takeIf { it.isNotBlank() }?.let { return it }
-        val r = o.optJSONArray("runs") ?: return ""
-        return (0 until r.length()).joinToString("") { r.getJSONObject(it).optString("text") }
-    }
-
-    private fun sekunden(t: String): Long {
-        val teile = t.split(':').mapNotNull { it.trim().toLongOrNull() }
-        if (teile.isEmpty()) return 0
-        return teile.fold(0L) { s, n -> s * 60 + n }
-    }
-
-    /** „vor 6 Std.“, „vor 3 Tagen“, „Gestreamt vor 2 Wochen“ (auch englisch) → ungefährer Zeitpunkt */
-    private fun datum(t: String): Long {
-        val m = Regex("(\\d+)\\s*([A-Za-zÄÖÜäöü]+)").find(t) ?: return 0L
-        val n = m.groupValues[1].toLong()
-        val e = m.groupValues[2].lowercase()
-        val ms = when {
-            e.startsWith("sec") || e.startsWith("sek") -> 1_000L
-            e.startsWith("mi") -> 60_000L
-            e.startsWith("h") || e.startsWith("std") || e.startsWith("stu") -> 3_600_000L
-            e.startsWith("d") || e.startsWith("tag") -> 86_400_000L
-            e.startsWith("w") -> 7 * 86_400_000L
-            e.startsWith("mo") -> 30 * 86_400_000L
-            e.startsWith("y") || e.startsWith("j") -> 365 * 86_400_000L
-            else -> return 0L
-        }
-        return System.currentTimeMillis() - n * ms
-    }
-
-    private fun video(v: JSONObject): JSONObject? {
-        val id = v.optString("videoId").takeIf { it.length == 11 } ?: return null
-        val besitzer = v.optJSONObject("ownerText")?.optJSONArray("runs")?.optJSONObject(0)
-        val kanalUrl = besitzer?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("canonicalBaseUrl").orEmpty()
-        val bilder = v.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-        val bild = if (bilder != null && bilder.length() > 0) bilder.getJSONObject(bilder.length() - 1).optString("url").substringBefore('?') else ""
-        val laenge = text(v.optJSONObject("lengthText"))
-        var live = false
-        val abzeichen = v.optJSONArray("badges") ?: JSONArray()
-        for (i in 0 until abzeichen.length()) {
-            if (abzeichen.optJSONObject(i)?.optJSONObject("metadataBadgeRenderer")?.optString("style") == "BADGE_STYLE_TYPE_LIVE_NOW") live = true
-        }
-        val wann = text(v.optJSONObject("publishedTimeText"))
-        val aufrufe = Regex("[\\d,.]+").find(text(v.optJSONObject("viewCountText")))?.value?.replace(Regex("[,.]"), "")?.toLongOrNull() ?: 0L
-        return JSONObject()
-            .put("url", "https://www.youtube.com/watch?v=$id").put("titel", text(v.optJSONObject("title")))
-            .put("kanal", besitzer?.optString("text").orEmpty())
-            .put("kanalUrl", if (kanalUrl.isNotBlank()) "https://www.youtube.com$kanalUrl" else "")
-            .put("dauer", sekunden(laenge)).put("bild", bild)
-            .put("datum", if (live) System.currentTimeMillis() else datum(wann)).put("datumText", wann)
-            .put("live", live).put("shorts", false).put("aufrufe", aufrufe).put("geprueft", false)
     }
 }
 AISNIP_EOF
@@ -2858,6 +2834,8 @@ object Werk {
         val j = JSONObject(String(android.util.Base64.decode(token, android.util.Base64.NO_WRAP)))
         // Zeitgefilterte Suche (1.7) hat ein eigenes Merkmal
         if (j.optString("art") == "zsuche") return Suche.weiter(j)
+        // 1.23: Kanal über die eigene Abfrage
+        if (j.optString("art") == "kanal2") return mitStufen { Suche.kanalWeiter(j) }.let { (o, netz, konto) -> o.put("netz", netz).put("konto", konto) }
         val page = java.io.ObjectInputStream(java.io.ByteArrayInputStream(android.util.Base64.decode(j.getString("page"), android.util.Base64.NO_WRAP)))
             .use { it.readObject() } as org.schabi.newpipe.extractor.Page
         val art = j.optString("art")
@@ -2932,6 +2910,11 @@ object Werk {
 
     /** Ähnliche Videos (YouTube-Vorschläge zu einem Video). 1.21: während einer Sperre keine einzige Anfrage an die gesperrte Stelle */
     fun aehnlich(url: String): JSONObject {
+        // 1.23: eigene Abfrage in der Sprache der App – braucht die Videoauskunft nicht und geht meist auch während einer Sperre
+        try {
+            SeitenWeg.id(url)?.let { Suche.aehnlich(it) }?.let { return it.put("netz", "normal").put("konto", false) }
+        } catch (_: Exception) {
+        }
         if (plan.gesperrt) return aehnlichSuche(url)
         val info = try {
             mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) }
@@ -2953,6 +2936,13 @@ object Werk {
 
     /** Neueste Videos eines Kanals (+ Name, Bild, Abonnenten) */
     fun kanal(kanalUrl: String): JSONObject {
+        // 1.23: zuerst selbst, in der Sprache der App – NewPipe kann nur Englisch und bekommt automatisch übersetzte Titel
+        try {
+            val (o, netz, konto) = mitStufen { Suche.kanalSeite(kanalUrl) }
+            if (o != null) return o.put("netz", netz).put("konto", konto)
+        } catch (e: Throwable) {
+            if (gesperrt(e)) throw e
+        }
         val (paar, netz, konto) = mitStufen {
             val info = org.schabi.newpipe.extractor.channel.ChannelInfo.getInfo(ServiceList.YouTube, kanalUrl)
             val tab = info.tabs.firstOrNull { it.contentFilters.contains(org.schabi.newpipe.extractor.channel.tabs.ChannelTabs.VIDEOS) }
@@ -2993,7 +2983,10 @@ object Werk {
         // 1.18: Original statt automatisch übersetzter Beschreibung
         try {
             val id = info.id
-            if (!id.isNullOrBlank()) Suche.originalBeschreibung(id)?.let { o.put("beschreibung", it) }
+            if (!id.isNullOrBlank()) Suche.original(id)?.let { (t, b) ->
+                if (t.isNotBlank()) o.put("titel", t).put("titelSicher", true)
+                if (b.isNotBlank()) o.put("beschreibung", b)
+            }
         } catch (_: Throwable) {
         }
         o
@@ -3121,6 +3114,181 @@ object Werk {
         return JSONObject().put("ok", false).put("api", API).put("fehler", a)
             .put("text", (e as? Fehler)?.text ?: (e.message ?: e.javaClass.simpleName).take(200))
             .put("kontoDa", Konto.da).put("captcha", Konto.pruefSeite.isNotBlank()).put("wege", (e as? Fehler)?.wege.orEmpty())
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/YtListe.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/YtListe.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip.video
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 📋 1.23: Liest Videolisten direkt aus YouTubes Antworten (Kanal, ähnliche Videos) – auf Deutsch wie auf Englisch.
+ * NewPipe fragt YouTube immer auf Englisch („en-GB“ ist dort die einzige Sprache) und bekommt dann automatisch übersetzte Titel.
+ * Nur org.json, kein Android: Test in tools/YtListeTest.kt des AI-Snip-Projekts.
+ */
+object YtListe {
+    fun text(o: JSONObject?): String {
+        if (o == null) return ""
+        for (k in listOf("simpleText", "content")) o.optString(k).takeIf { it.isNotBlank() }?.let { return it }
+        val r = o.optJSONArray("runs") ?: return ""
+        return (0 until r.length()).joinToString("") { r.optJSONObject(it)?.optString("text").orEmpty() }
+    }
+
+    fun sekunden(t: String): Long {
+        val teile = t.split(':').mapNotNull { it.trim().toLongOrNull() }
+        if (teile.isEmpty()) return 0
+        return teile.fold(0L) { s, n -> s * 60 + n }
+    }
+
+    /** „1,6 Mio. Abonnenten“, „12.400 Abonnenten“, „1.5M subscribers“ → Zahl; -1 = keine */
+    fun zahl(t: String): Long {
+        val m = Regex("([\\d.,]+)[\\s\u00a0\u202f]*(Mio|Mrd|Tsd|[KkMmBb](?![A-Za-z]))?").find(t) ?: return -1L
+        val roh = m.groupValues[1].trimEnd('.', ',')
+        val f = when (m.groupValues[2].lowercase()) {
+            "k", "tsd" -> 1_000.0; "m", "mio" -> 1_000_000.0; "b", "mrd" -> 1_000_000_000.0; else -> 1.0
+        }
+        val n = (if (f == 1.0) roh.replace(Regex("[.,]"), "") else roh.replace(",", ".")).toDoubleOrNull() ?: return -1L
+        return (n * f).toLong()
+    }
+
+    /** „vor 6 Std.“, „vor 3 Tagen“, „Gestreamt vor 2 Wochen“ (auch englisch) → ungefährer Zeitpunkt, 0 = unbekannt */
+    fun datum(t: String, jetzt: Long = System.currentTimeMillis()): Long {
+        val m = Regex("(\\d+)[\\s\u00a0\u202f]*([A-Za-zÄÖÜäöü]+)").find(t) ?: return 0L
+        val n = m.groupValues[1].toLongOrNull() ?: return 0L
+        val e = m.groupValues[2].lowercase()
+        val ms = when {
+            e.startsWith("sec") || e.startsWith("sek") -> 1_000L
+            e.startsWith("mi") -> 60_000L
+            e.startsWith("h") || e.startsWith("std") || e.startsWith("stu") -> 3_600_000L
+            e.startsWith("d") || e.startsWith("tag") -> 86_400_000L
+            e.startsWith("w") -> 7 * 86_400_000L
+            e.startsWith("mo") -> 30 * 86_400_000L
+            e.startsWith("y") || e.startsWith("j") -> 365 * 86_400_000L
+            else -> return 0L
+        }
+        return jetzt - n * ms
+    }
+
+    private fun bild(o: JSONObject?, name: String = "thumbnails"): String {
+        val a = o?.optJSONArray(name) ?: return ""
+        val u = a.optJSONObject(a.length() - 1)?.optString("url").orEmpty()
+        return if (u.startsWith("//")) "https:$u" else u
+    }
+
+    /** alle Teile namens [name] unterhalb von [x], in der Reihenfolge der Seite */
+    private fun alle(x: Any?, namen: Set<String>, aus: MutableList<Pair<String, JSONObject>> = ArrayList()): MutableList<Pair<String, JSONObject>> {
+        when (x) {
+            is JSONObject -> x.keys().forEach { k ->
+                val v = x.opt(k)
+                if (k in namen && v is JSONObject) aus += k to v else alle(v, namen, aus)
+            }
+            is JSONArray -> for (i in 0 until x.length()) alle(x.opt(i), namen, aus)
+        }
+        return aus
+    }
+
+    /** der Teil der Antwort, in dem die Liste steht (sonst kämen Sortier-Knöpfe und Werbung mit) */
+    private fun listen(j: JSONObject): List<JSONArray> {
+        val aus = ArrayList<JSONArray>()
+        for (n in listOf("onResponseReceivedActions", "onResponseReceivedEndpoints")) {
+            val a = j.optJSONArray(n) ?: continue
+            for (i in 0 until a.length()) for (t in listOf("appendContinuationItemsAction", "reloadContinuationItemsCommand"))
+                a.optJSONObject(i)?.optJSONObject(t)?.optJSONArray("continuationItems")?.let { aus += it }
+        }
+        if (aus.isNotEmpty()) return aus
+        alle(j.optJSONObject("contents"), setOf("richGridRenderer", "secondaryResults")).forEach { (k, o) ->
+            (if (k == "richGridRenderer") o.optJSONArray("contents") else o.optJSONObject("secondaryResults")?.optJSONArray("results") ?: o.optJSONArray("results"))?.let { aus += it }
+        }
+        return aus
+    }
+
+    /** Videos (Form wie im Rest des Moduls) und das Merkmal für die nächste Seite ("" = keine) */
+    fun lesen(j: JSONObject, kanal: String = "", kanalUrl: String = ""): Pair<JSONArray, String> {
+        val aus = JSONArray()
+        val gesehen = HashSet<String>()
+        var token = ""
+        for (l in listen(j)) alle(l, setOf("videoRenderer", "compactVideoRenderer", "gridVideoRenderer", "lockupViewModel", "continuationItemRenderer")).forEach { (k, o) ->
+            when (k) {
+                "continuationItemRenderer" -> if (token.isBlank()) alle(o, setOf("continuationCommand")).firstOrNull()?.second?.optString("token")?.let { token = it }
+                "lockupViewModel" -> kachel(o, kanal, kanalUrl)?.takeIf { gesehen.add(it.optString("url")) }?.let { aus.put(it) }
+                else -> video(o, kanal, kanalUrl)?.takeIf { gesehen.add(it.optString("url")) }?.let { aus.put(it) }
+            }
+        }
+        return aus to token
+    }
+
+    /** bisherige Form: videoRenderer, compactVideoRenderer, gridVideoRenderer */
+    fun video(v: JSONObject, kanal: String = "", kanalUrl: String = ""): JSONObject? {
+        val id = v.optString("videoId").takeIf { it.length == 11 } ?: return null
+        val besitzer = (v.optJSONObject("ownerText") ?: v.optJSONObject("longBylineText") ?: v.optJSONObject("shortBylineText"))?.optJSONArray("runs")?.optJSONObject(0)
+        val end = besitzer?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+        val adresse = end?.optString("canonicalBaseUrl")?.ifBlank { null } ?: end?.optString("browseId")?.takeIf { it.startsWith("UC") }?.let { "/channel/$it" }
+        val laengeText = v.optJSONObject("lengthText")
+        val stil = alle(v.optJSONArray("thumbnailOverlays"), setOf("thumbnailOverlayTimeStatusRenderer")).firstOrNull()?.second
+        val live = stil?.optString("style") == "LIVE" || (0 until (v.optJSONArray("badges")?.length() ?: 0)).any {
+            v.optJSONArray("badges")?.optJSONObject(it)?.optJSONObject("metadataBadgeRenderer")?.optString("style") == "BADGE_STYLE_TYPE_LIVE_NOW"
+        }
+        val wann = text(v.optJSONObject("publishedTimeText"))
+        // angekündigt: Beginn statt Upload-Zeit
+        val beginn = v.optJSONObject("upcomingEventData")?.optString("startTime")?.toLongOrNull()?.let { it * 1000 } ?: 0L
+        val aufrufe = text(v.optJSONObject("viewCountText")).ifBlank { text(v.optJSONObject("shortViewCountText")) }
+        return fertig(
+            id, text(v.optJSONObject("title")), besitzer?.optString("text")?.ifBlank { null } ?: kanal, adresse?.let { "https://www.youtube.com$it" } ?: kanalUrl,
+            sekunden(text(laengeText).ifBlank { text(stil?.optJSONObject("text")) }), bild(v.optJSONObject("thumbnail")), wann, beginn, live, stil?.optString("style") == "SHORTS", aufrufe
+        )
+    }
+
+    /** neue Form (YouTube stellt nach und nach um): lockupViewModel */
+    private fun kachel(o: JSONObject, kanal: String, kanalUrl: String): JSONObject? {
+        val art = o.optString("contentType")
+        if (art.isNotBlank() && !art.contains("VIDEO")) return null
+        val id = o.optString("contentId").takeIf { it.length == 11 } ?: return null
+        val m = o.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+        val titel = text(m?.optJSONObject("title")).ifBlank { return null }
+        // je Zeile „Kanal“ bzw. „273 Tsd. Aufrufe“ · „vor 4 Tagen“
+        val angaben = ArrayList<String>()
+        alle(m?.optJSONObject("metadata"), setOf("contentMetadataViewModel")).firstOrNull()?.second?.optJSONArray("metadataRows")?.let { r ->
+            for (i in 0 until r.length()) r.optJSONObject(i)?.optJSONArray("metadataParts")?.let { p -> for (n in 0 until p.length()) angaben += text(p.optJSONObject(n)?.optJSONObject("text")) }
+        }
+        val aufrufe = angaben.firstOrNull { ZUSCHAUER.containsMatchIn(it) }.orEmpty()
+        val wann = angaben.firstOrNull { it != aufrufe && Regex("\\d").containsMatchIn(it) && (it.contains("vor ", true) || it.contains(" ago", true)) }.orEmpty()
+        val name = angaben.firstOrNull { it.isNotBlank() && it != aufrufe && it != wann }.orEmpty()
+        val abzeichen = alle(o.optJSONObject("contentImage"), setOf("thumbnailBadgeViewModel")).map { it.second }
+        val live = abzeichen.any { it.optString("badgeStyle").contains("LIVE") } || Regex("Zuschauer|watching", RegexOption.IGNORE_CASE).containsMatchIn(aufrufe)
+        val dauer = abzeichen.map { it.optString("text") }.firstOrNull { Regex("\\d+(:\\d\\d)+").matches(it.trim()) }.orEmpty()
+        val sprung = alle(m, setOf("browseEndpoint")).firstOrNull()?.second
+        val adresse = sprung?.optString("canonicalBaseUrl")?.ifBlank { null } ?: sprung?.optString("browseId")?.takeIf { it.startsWith("UC") }?.let { "/channel/$it" }
+        val b = alle(o.optJSONObject("contentImage"), setOf("image")).firstOrNull()?.second
+        return fertig(id, titel, kanal.ifBlank { name }, kanalUrl.ifBlank { adresse?.let { "https://www.youtube.com$it" }.orEmpty() }, sekunden(dauer), bild(b, "sources"), wann, 0L, live, false, aufrufe)
+    }
+
+    private val ZUSCHAUER = Regex("Aufruf|views?\\b|Zuschauer|watching", RegexOption.IGNORE_CASE)
+
+    private fun fertig(id: String, titel: String, kanal: String, kanalUrl: String, dauer: Long, bild: String, wann: String, beginn: Long, live: Boolean, shorts: Boolean, aufrufe: String) = JSONObject()
+        .put("url", "https://www.youtube.com/watch?v=$id").put("titel", titel).put("kanal", kanal).put("kanalUrl", kanalUrl)
+        .put("dauer", dauer).put("bild", bild.substringBefore('?').ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" })
+        .put("datum", if (live) System.currentTimeMillis() else if (beginn > 0) beginn else datum(wann)).put("datumText", wann)
+        .put("live", live).put("shorts", shorts).put("aufrufe", zahl(aufrufe).coerceAtLeast(0L)).put("geprueft", false)
+
+    /** Kopf der Kanalseite: id, name, bild, abos (-1 = unbekannt); null = keine Kanalseite */
+    fun kopf(j: JSONObject): JSONObject? {
+        val m = j.optJSONObject("metadata")?.optJSONObject("channelMetadataRenderer") ?: return null
+        val name = m.optString("title").ifBlank { return null }
+        var abos = -1L
+        fun suchen(x: Any?) {
+            if (abos >= 0) return
+            when (x) {
+                is String -> if (x.length < 60 && Regex("\\d").containsMatchIn(x) && Regex("Abonnent|subscriber", RegexOption.IGNORE_CASE).containsMatchIn(x)) abos = zahl(x)
+                is JSONObject -> x.keys().forEach { suchen(x.opt(it)) }
+                is JSONArray -> for (i in 0 until x.length()) suchen(x.opt(i))
+            }
+        }
+        suchen(j.optJSONObject("header"))
+        return JSONObject().put("name", name).put("id", m.optString("externalId")).put("bild", bild(m.optJSONObject("avatar"))).put("abos", abos)
     }
 }
 AISNIP_EOF
