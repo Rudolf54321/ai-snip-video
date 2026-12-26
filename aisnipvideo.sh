@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.21 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.22 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,11 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.22 – Vorschaubilder auch bei einer Sperre
+
+- 🖼 **Vorschaubilder beim Spulen** gibt es jetzt auch, wenn YouTube sperrt und die Videoadresse über die unsichtbare Seite kommt.
+- Gehört zu AI Snip 4.56.
+
 ## Neu in Modul 1.21 – Videos trotz YouTube-Sperre
 
 - ▶ **Neuer Ersatzweg:** Bei einer Sperre läuft die normale YouTube-Seite unsichtbar im Hintergrund, mit deiner Anmeldung. Sie liefert die Videoadresse, abgespielt wird in AI Snip.
@@ -150,7 +155,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.21
+1.22
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -373,6 +378,7 @@ cat > 'app/src/main/assets/seite.js' <<'AISNIP_EOF'
       aufrufe: +v.viewCount || 0, live: !!v.isLive, text: v.shortDescription || '',
       bild: (((v.thumbnail || {}).thumbnails || []).slice(-1)[0] || {}).url || '',
       datum: Date.parse(mf.publishDate || mf.uploadDate || '') || 0,
+      bilder: ((p.storyboards || {}).playerStoryboardSpecRenderer || {}).spec || '',
       hls: st.hlsManifestUrl || '', sabr: !!st.serverAbrStreamingUrl, formate: alle.length, offen: alle.filter(function (f) { return f.url; }).length,
       untertitel: (((p.captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks || []).map(function (c) {
         return { url: c.baseUrl || '', sprache: c.languageCode || '', auto: c.kind === 'asr', name: text(c.name) };
@@ -1560,6 +1566,23 @@ object SeitenRegeln {
     /** „…/id/4f3a….1/…“ → 4f3a… */
     private fun kennung(a: String) = Regex("/id/([^/]+)").find(a)?.groupValues?.get(1)?.substringBefore('.').orEmpty()
 
+    /** 1.22: ein Raster kleiner Vorschaubilder für die Zeitleiste */
+    data class Raster(val urls: List<String>, val w: Int, val h: Int, val x: Int, val y: Int, val anzahl: Int, val dauer: Long)
+
+    /** „https://…$L/$N.jpg?…|breit#hoch#anzahl#spalten#zeilen#ms#name#sigh|…“ → Raster (gleiche Rechnung wie NewPipe) */
+    fun raster(angabe: String): List<Raster> {
+        val teile = angabe.split('|')
+        return teile.drop(1).mapIndexedNotNull { i, t ->
+            val p = t.split('#')
+            if (p.size != 8) return@mapIndexedNotNull null
+            val z = p.take(6).map { it.toIntOrNull() ?: 0 }
+            if (z.any { it <= 0 }) return@mapIndexedNotNull null
+            val u = teile[0].replace("\$L", i.toString()).replace("\$N", p[6]) + "&sigh=" + p[7]
+            val je = z[3] * z[4]
+            Raster(if ("\$M" in u) (0 until (z[2] + je - 1) / je).map { u.replace("\$M", it.toString()) } else listOf(u), z[0], z[1], z[3], z[4], z[2], z[5].toLong())
+        }
+    }
+
     /** Ein Satz fürs Protokoll */
     fun bericht(weg: String, status: String, grund: String, was: String, ms: Long): String =
         "$weg: " + listOf(status.ifBlank { "keine Antwort" }, grund.take(80), was, "%.1f s".format(java.util.Locale.GERMANY, ms / 1000.0)).filter { it.isNotBlank() }.joinToString(", ")
@@ -1797,6 +1820,10 @@ object SeitenWeg {
             }
             val kombi = JSONArray()
             if (mp4.isNotBlank()) kombi.put(JSONObject().put("url", mp4).put("mime", "video/mp4").put("hoehe", 360).put("fps", 30).put("codec", ""))
+            val sb = JSONArray()
+            SeitenRegeln.raster(d.optString("bilder")).forEach { r ->
+                sb.put(JSONObject().put("urls", JSONArray(r.urls)).put("w", r.w).put("h", r.h).put("x", r.x).put("y", r.y).put("anzahl", r.anzahl).put("dauer", r.dauer))
+            }
             val kanalId = d.optString("kanalId")
             return JSONObject().put("ok", true).put("api", Werk.API)
                 .put("url", "https://www.youtube.com/watch?v=$id").put("titel", d.optString("titel")).put("kanal", d.optString("kanal"))
@@ -1807,7 +1834,7 @@ object SeitenWeg {
                 .put("netz", "seite").put("weg", art.kurz).put("konto", Konto.da)
                 .put("kopf", JSONObject().put("User-Agent", art.kennung).put("Origin", art.adresse.substringBefore("/watch")).put("Referer", art.adresse.substringBefore("watch")))
                 .put("kombi", kombi).put("video", JSONArray()).put("videoAlle", JSONArray()).put("audio", JSONArray())
-                .put("untertitel", ut).put("storyboards", JSONArray()).put("kapitel", JSONArray())
+                .put("untertitel", ut).put("storyboards", sb).put("kapitel", JSONArray())
         }
     }
 
