@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.20 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.21 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,14 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.21 – Videos trotz YouTube-Sperre
+
+- ▶ **Neuer Ersatzweg:** Bei einer Sperre läuft die normale YouTube-Seite unsichtbar im Hintergrund, mit deiner Anmeldung. Sie liefert die Videoadresse, abgespielt wird in AI Snip.
+- 🐞 **Anmeldung kam nicht an:** Beim Abruf der Videoadressen wurde das Konto nie mitgeschickt. „Auch mit Konto gesperrt“ stimmte deshalb nicht.
+- **Ruhe während der Sperre:** Der normale Weg wird nur nach 2, 5, 10 und 15 Minuten neu versucht, danach alle 15 Minuten.
+- **Fenster:** sagt, was wirklich hilft, prüft den Weg, der danach auch spielt, und geht nach dem Anmelden zurück zum Video.
+- 🧪 **„Ersatzweg testen“** im Modul: probiert den neuen Weg sofort aus, auch ohne Sperre.
+
 ## Neu in Modul 1.20 – YouTube-Sperre wirklich lösen
 
 - 🐞 **Captcha-Fenster:** Es zeigt jetzt genau das gesperrte Video und schließt sich erst, wenn es wirklich geht. Vorher war es sofort wieder zu.
@@ -142,7 +150,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.20
+1.21
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -281,6 +289,115 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
 </manifest>
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/assets/seite.js")"
+cat > 'app/src/main/assets/seite.js' <<'AISNIP_EOF'
+/*
+ * 1.21: laeuft in der unsichtbaren YouTube-Seite (SeitenWeg.kt), bevor deren eigene Skripte starten.
+ * Die Seite rechnet alles selbst aus (Anmeldung, Nachweis, Entschluesselung) und gibt die fertige Adresse an das <video>.
+ * Dort wird sie abgefangen und an AI Snip gemeldet - abgespielt wird hier nichts.
+ */
+(function () {
+  if (window.__aisnip || window.top !== window) return;
+  window.__aisnip = 1;
+  var start = Date.now(), gemeldet = '', datenDa = false, fertig = false;
+  function sende(o) { try { o.ms = Date.now() - start; AiSnip.melde(JSON.stringify(o)); } catch (e) { } }
+
+  // Die Seite soll sich benehmen, als waere sie zu sehen
+  try {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return false; } });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'visible'; } });
+  } catch (e) { }
+
+  // Ohne MediaSource nimmt der YouTube-Player eine ganze Adresse (HLS oder MP4) statt einzelner Stuecke
+  ['MediaSource', 'ManagedMediaSource', 'WebKitMediaSource', 'SourceBuffer', 'ManagedSourceBuffer'].forEach(function (n) {
+    try { delete window[n]; } catch (e) { }
+    if (window[n]) try { Object.defineProperty(window, n, { configurable: true, writable: true, value: undefined }); } catch (e) { }
+  });
+
+  // Werbeblock-Angaben stoeren: sonst kommt zuerst die Adresse eines Werbevideos
+  function sauber(o) {
+    if (!o || typeof o !== 'object') return o;
+    if (o.videoDetails || o.playabilityStatus) { delete o.adPlacements; delete o.playerAds; delete o.adSlots; delete o.adBreakHeartbeatParams; }
+    if (o.playerResponse && typeof o.playerResponse === 'object') sauber(o.playerResponse);
+    return o;
+  }
+  var parse = JSON.parse;
+  JSON.parse = function () { return sauber(parse.apply(this, arguments)); };
+  try { var rj = Response.prototype.json; Response.prototype.json = function () { return rj.apply(this, arguments).then(sauber); }; } catch (e) { }
+  var erste;
+  function lesen(v) { if (typeof v === 'string') { try { v = parse(v); } catch (e) { return null; } } return sauber(v); }
+  try { Object.defineProperty(window, 'ytInitialPlayerResponse', { configurable: true, get: function () { return erste; }, set: function (v) { erste = typeof v === 'string' ? v : sauber(v); } }); } catch (e) { }
+
+  // ---- die fertige Adresse abfangen ----
+  function quelle(v) {
+    if (fertig || !/^https?:/.test(v) || gemeldet.indexOf('|' + v + '|') >= 0) return;
+    gemeldet += '|' + v + '|';
+    daten();
+    sende({ art: 'adresse', adresse: v });
+  }
+  var P = HTMLMediaElement.prototype, d = Object.getOwnPropertyDescriptor(P, 'src');
+  Object.defineProperty(P, 'src', {
+    configurable: true, enumerable: true,
+    get: function () { return this.__adresse || d.get.call(this); },
+    set: function (v) { v = String(v); if (/^https?:/.test(v)) { this.__adresse = v; quelle(v); } else { this.__adresse = ''; d.set.call(this, v); } }
+  });
+  var S = HTMLSourceElement.prototype, ds = Object.getOwnPropertyDescriptor(S, 'src');
+  Object.defineProperty(S, 'src', { configurable: true, enumerable: true, get: function () { return this.__adresse || ds.get.call(this); }, set: function (v) { this.__adresse = String(v); quelle(String(v)); } });
+  var sa = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (n, v) {
+    if (String(n).toLowerCase() === 'src' && (this instanceof HTMLMediaElement || this instanceof HTMLSourceElement)) { this.src = v; return; }
+    return sa.apply(this, arguments);
+  };
+  P.play = function () { return Promise.resolve(); };
+  var kann = P.canPlayType;
+  P.canPlayType = function (t) { return /mpegurl/i.test(t) ? 'maybe' : kann.call(this, t); };
+
+  // ---- was die Seite ueber das Video weiss ----
+  function spieler() { return document.getElementById('movie_player') || document.querySelector('.html5-video-player'); }
+  function antwort() {
+    var p = null, m = spieler();
+    try { if (m && m.getPlayerResponse) p = lesen(m.getPlayerResponse()); } catch (e) { }
+    return p && p.playabilityStatus ? p : lesen(erste);
+  }
+  function text(o) { return !o ? '' : o.simpleText || (o.runs || []).map(function (r) { return r.text; }).join(''); }
+  function daten() {
+    if (datenDa) return;
+    var p = antwort();
+    if (!p || !p.playabilityStatus) return;
+    var s = p.playabilityStatus, v = p.videoDetails || {}, st = p.streamingData || {}, mf = (p.microformat || {}).playerMicroformatRenderer || {};
+    datenDa = true;
+    var alle = (st.formats || []).concat(st.adaptiveFormats || []);
+    sende({
+      art: 'daten', status: s.status || '', grund: s.reason || text((s.errorScreen || {}).playerErrorMessageRenderer && s.errorScreen.playerErrorMessageRenderer.reason),
+      id: v.videoId || '', titel: v.title || '', kanal: v.author || '', kanalId: v.channelId || '', dauer: +v.lengthSeconds || 0,
+      aufrufe: +v.viewCount || 0, live: !!v.isLive, text: v.shortDescription || '',
+      bild: (((v.thumbnail || {}).thumbnails || []).slice(-1)[0] || {}).url || '',
+      datum: Date.parse(mf.publishDate || mf.uploadDate || '') || 0,
+      hls: st.hlsManifestUrl || '', sabr: !!st.serverAbrStreamingUrl, formate: alle.length, offen: alle.filter(function (f) { return f.url; }).length,
+      untertitel: (((p.captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks || []).map(function (c) {
+        return { url: c.baseUrl || '', sprache: c.languageCode || '', auto: c.kind === 'asr', name: text(c.name) };
+      })
+    });
+  }
+
+  var schritt = 0;
+  var uhr = setInterval(function () {
+    schritt++;
+    if (/(^|\.)consent\./.test(location.hostname) || /^accounts\./.test(location.hostname) || /\/sorry\//.test(location.pathname)) {
+      sende({ art: 'umleitung', wohin: location.hostname }); clearInterval(uhr); fertig = true; return;
+    }
+    daten();
+    // anstossen, falls die Seite auf einen Tipp wartet
+    var m = spieler();
+    if (datenDa && schritt % 5 === 0) {
+      try { if (m && m.playVideo) m.playVideo(); } catch (e) { }
+      try { var k = document.querySelector('.ytp-large-play-button, .ytmCuedOverlayPlayButton, .player-controls-play-button'); if (k) k.click(); } catch (e) { }
+    }
+    if (schritt > 100) clearInterval(uhr);
+  }, 250);
+})();
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/Anmelden.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/Anmelden.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip.video
@@ -306,8 +423,8 @@ import androidx.core.view.WindowInsetsCompat
 /**
  * Echte Google-/YouTube-Seite in einem kleinen Browser:
  *  - art = "konto": bei YouTube anmelden (am besten mit einem Zweitkonto)
- *  - art = "captcha": die Sperre lösen. 1.20: „url“ = das gesperrte Video. Das Fenster zeigt genau dieses Video und schließt sich erst, wenn das Modul
- *    es wirklich laden kann (vorher: YouTube-Startseite, sofort wieder zu, gelöst war nichts).
+ *  - art = "captcha": die Sperre lösen. „url“ = das gesperrte Video. Das Fenster zeigt genau dieses Video und schließt sich erst, wenn AI Snip
+ *    es wirklich spielen kann. 1.21: geprüft wird mit der unsichtbaren Seite – nur dort kommt die Anmeldung auch an (bis 1.20 konnte es nie „gelöst“ melden).
  * Die Cookies landen verschlüsselt nur im Modul. AI Snip sieht weder Passwort noch Cookies, nur [Konto.freigabeUm].
  */
 class Anmelden : ComponentActivity() {
@@ -342,7 +459,7 @@ class Anmelden : ComponentActivity() {
             setPadding(32, 24, 16, 24)
         }
         hinweis = TextView(this).apply {
-            text = if (art == "captcha") "🤖 YouTube prüft gerade. Bitte lösen – das Fenster schließt sich von selbst, sobald das Video geht."
+            text = if (art == "captcha") hinweisText()
             else "🔑 Bei YouTube anmelden – am besten mit einem Zweitkonto"
             setTextColor(Color.WHITE)
             textSize = 15f
@@ -383,7 +500,7 @@ class Anmelden : ComponentActivity() {
                 setPadding(16, 0, 16, 16)
             }
             fun dazu(b: Button) = wege.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            dazu(knopf("🔑 Anmelden") { web.loadUrl(ANMELDEN) })
+            dazu(knopf("🔑 Anmelden") { bleiben = false; web.loadUrl(anmeldeSeite(videoSeite())) })
             dazu(knopf("📶 Mobilfunk") { mobilfunk() })
             dazu(knopf("▶ Hier ansehen") {
                 bleiben = true
@@ -399,9 +516,11 @@ class Anmelden : ComponentActivity() {
             ins
         }
         setContentView(wurzel)
+        // schon beim Öffnen angemeldet → das allein ist kein Grund für eine Prüfung
+        geprueftMit = "${"SAPISID=" in cookies()}|"
 
         web.loadUrl(
-            if (art != "captcha") ANMELDEN
+            if (art != "captcha") anmeldeSeite("https://m.youtube.com/")
             // hat Google auf seine Prüfseite umgeleitet, genau diese zeigen
             else Konto.pruefSeite.ifBlank { videoSeite() }
         )
@@ -413,6 +532,13 @@ class Anmelden : ComponentActivity() {
         isAllCaps = false
         textSize = 13f
         setOnClickListener { tun() }
+    }
+
+    /** 1.21: sagt, was wirklich hilft – ein Captcha gibt es nur, wenn Google auf seine Prüfseite umleitet */
+    private fun hinweisText(): String = when {
+        Konto.pruefSeite.isNotBlank() -> "🤖 YouTube möchte ein Captcha. Bitte lösen – das Fenster schließt sich von selbst, sobald das Video geht."
+        "SAPISID=" in cookies() -> "Du bist schon angemeldet. „Fertig“ prüft, ob das Video in AI Snip geht."
+        else -> "🔑 YouTube sperrt gerade. Mit „Anmelden“ geht es am ehesten (am besten ein Zweitkonto). Danach schließt sich das Fenster von selbst."
     }
 
     private fun videoSeite(): String {
@@ -434,58 +560,45 @@ class Anmelden : ComponentActivity() {
     }
 
     /**
-     * Kann das Modul das Video jetzt laden? Von selbst nur, wenn sich seit der letzten Prüfung etwas geändert hat, höchstens alle 8 s und 8-mal –
-     * jede Prüfung ist selbst eine Anfrage an YouTube.
+     * Kann das Modul das Video jetzt laden? 1.21: geprüft wird genau der Weg, der danach auch spielt ([SeitenWeg], mit den Cookies dieses Fensters).
+     * Von selbst nur, wenn du dich gerade angemeldet oder ein Captcha gelöst hast, höchstens 3-mal – jede Prüfung ist selbst eine Anfrage an YouTube.
      */
     private fun testen(vonHand: Boolean) {
         if (fertig || prueft || !vonHand && bleiben) return
         val c = cookies()
         val seite = web.url.orEmpty()
         val jetzt = System.currentTimeMillis()
+        // Die Freigabe (GOOGLE_ABUSE_EXEMPTION) setzt Google auf google.com – mitnehmen
+        val freigabe = CookieManager.getInstance().getCookie("https://www.google.com").orEmpty().split(';').map { it.trim() }.filter { it.startsWith("GOOGLE_ABUSE_EXEMPTION=") }
+        val angemeldet = "SAPISID=" in c
+        val stand = "$angemeldet|" + freigabe.joinToString()
         if (!vonHand) {
-            if ("youtube.com" !in seite.substringBefore('?') || c.isBlank() || c == geprueftMit || jetzt - geprueftUm < 8_000 || vonSelbst >= 8) return
+            if ("youtube.com" !in seite.substringBefore('?') || stand == geprueftMit || jetzt - geprueftUm < 8_000 || vonSelbst >= 3) return
             vonSelbst++
         }
         prueft = true
         geprueftUm = jetzt
-        geprueftMit = c
-        if (vonHand) hinweis.text = "⏳ Prüft, ob das Video jetzt geht …"
-        // Die Freigabe (GOOGLE_ABUSE_EXEMPTION) setzt Google auf google.com – mitnehmen
-        val freigabe = CookieManager.getInstance().getCookie("https://www.google.com").orEmpty().split(';').map { it.trim() }.filter { it.startsWith("GOOGLE_ABUSE_EXEMPTION=") }
+        geprueftMit = stand
+        hinweis.text = "⏳ Prüft, ob das Video jetzt in AI Snip geht … (bis zu 40 s)"
+        CookieManager.getInstance().flush()
         Thread {
-            val altCaptcha = Konto.captcha
-            val altKonto = Konto.konto
-            var r = "sonst"
-            var mitKonto = false
+            var geht = false
             try {
-                // 1. nur mit der Freigabe, ohne Konto
-                Konto.captchaSpeichern((listOf(Konto.ohneAnmeldung(c)) + freigabe).filter { it.isNotBlank() }.joinToString("; "))
-                r = Werk.geht(this, video, mitKonto = false)
-                // 2. im Fenster angemeldet → mit diesem Konto
-                if (r != "ok" && "SAPISID=" in c) {
-                    Konto.kontoSpeichern(c)
-                    r = Werk.geht(this, video, mitKonto = true)
-                    mitKonto = r == "ok"
+                if (angemeldet) Konto.kontoSpeichern(c)
+                val altCaptcha = Konto.captcha
+                if (freigabe.isNotEmpty()) {
+                    Konto.captchaSpeichern((listOf(Konto.ohneAnmeldung(c)) + freigabe).filter { it.isNotBlank() }.joinToString("; "))
+                    geht = Werk.geht(this, video) == "ok"
+                    if (geht) Werk.plan.frei() else Konto.captchaSpeichern(altCaptcha)
                 }
+                if (!geht) geht = Werk.gehtSeite(this, video)
             } catch (_: Throwable) {
-                r = "sonst"
-            }
-            if (r != "ok") {
-                Konto.captchaSpeichern(altCaptcha)
-                if (altKonto.isNotBlank()) Konto.kontoSpeichern(altKonto)
-            } else if (mitKonto) {
-                Konto.ruheBis = 0L
-                Konto.letzteProbe = System.currentTimeMillis()
-                Konto.aktiv = true
             }
             runOnUiThread {
                 prueft = false
                 if (isFinishing) return@runOnUiThread
-                if (r == "ok") geloest(if (mitKonto) "✅ Gelöst – mit deinem Konto" else "✅ Gelöst – das Video startet")
-                else if (vonHand) hinweis.text = when (r) {
-                    "netz" -> "⚠ Kein Internet."
-                    else -> "⚠ YouTube sperrt noch. Captcha lösen, anmelden oder über Mobilfunk versuchen."
-                }
+                if (geht) geloest("✅ Geht wieder – das Video startet")
+                else hinweis.text = "⚠ Es geht noch nicht. " + (if (angemeldet) "Du musst nichts tun: AI Snip versucht es von selbst weiter." else "Mit „🔑 Anmelden“ klappt es am ehesten.")
             }
         }.start()
     }
@@ -497,13 +610,13 @@ class Anmelden : ComponentActivity() {
         hinweis.text = "📶 Versucht es über Mobilfunk …"
         Netz.nochmalSuchen()
         Thread {
-            val r = try { Werk.geht(this, video, mitKonto = false, mobil = true) } catch (_: Throwable) { "sonst" }
+            val r = try { Werk.geht(this, video, mobil = true) } catch (_: Throwable) { "sonst" }
             if (r == "ok") Werk.mobilMerken()
             runOnUiThread {
                 prueft = false
                 if (isFinishing) return@runOnUiThread
                 if (r == "ok") geloest("📶 Geht über Mobilfunk – das Video startet")
-                else hinweis.text = if (r == "kein") "⚠ Kein Mobilfunk. Sind mobile Daten an und der Flugmodus aus?" else "⚠ Auch über Mobilfunk gesperrt. Captcha lösen oder anmelden."
+                else hinweis.text = if (r == "kein") "⚠ Kein Mobilfunk. Sind mobile Daten an und der Flugmodus aus?" else "⚠ Auch über Mobilfunk gesperrt. Mit „🔑 Anmelden“ klappt es am ehesten."
             }
         }.start()
     }
@@ -530,18 +643,18 @@ class Anmelden : ComponentActivity() {
         Konto.kontoSpeichern(c)
         Konto.letzterFehler = ""
         Toast.makeText(this, "🔑 Angemeldet – teste das Konto …", Toast.LENGTH_SHORT).show()
-        // Gleich ehrlich prüfen, ob es mit dem Konto klappt
+        CookieManager.getInstance().flush()
+        // Gleich ehrlich prüfen, ob es mit dem Konto klappt – auf dem Weg, der es auch benutzt
         Thread {
-            val r = Werk.kontoTesten(this)
-            if (r == "ok") {
+            val ok = try { Werk.gehtSeite(this, "") } catch (_: Throwable) { false }
+            if (ok) {
                 Konto.ruheBis = 0L
                 Konto.freigabeUm = System.currentTimeMillis()
             }
             runOnUiThread {
                 Toast.makeText(
                     this,
-                    if (r == "ok") "✅ Angemeldet und getestet – das Konto wird nur bei einer Sperre benutzt"
-                    else "⚠ Angemeldet, aber YouTube sperrt auch mit Konto ($r). Captcha lösen oder später nochmal.",
+                    if (ok) "✅ Angemeldet und getestet – das Konto wird nur bei einer Sperre benutzt" else "Angemeldet. Der Test ging nicht – AI Snip versucht es bei der nächsten Sperre trotzdem.",
                     Toast.LENGTH_LONG
                 ).show()
                 setResult(RESULT_OK)
@@ -557,9 +670,11 @@ class Anmelden : ComponentActivity() {
         super.onDestroy()
     }
 
-    private companion object {
-        const val ANMELDEN = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&hl=de" +
-            "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26hl%3Dde%26next%3Dhttps%253A%252F%252Fm.youtube.com%252F"
+    /** Google-Anmeldung, danach geht es auf [weiter] zurück (1.21: zum Video statt zur Startseite) */
+    private fun anmeldeSeite(weiter: String): String {
+        fun e(t: String) = java.net.URLEncoder.encode(t, "UTF-8")
+        return "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&hl=de&continue=" +
+            e("https://www.youtube.com/signin?action_handle_signin=true&app=m&hl=de&next=" + e(weiter))
     }
 }
 AISNIP_EOF
@@ -1081,6 +1196,11 @@ object Konto {
         get() = sp.getLong("freigabe", 0L)
         set(v) = sp.edit().putLong("freigabe", v).commit().let { }
 
+    /** 1.21: Womit die letzte Sperre umgangen wurde („mobil“ oder „seite“) – das kommt beim nächsten Mal zuerst */
+    var letzterWeg: String
+        get() = sp.getString("letzterWeg", "") ?: ""
+        set(v) = sp.edit().putString("letzterWeg", v).apply()
+
     /** 1.20: Adresse der Google-Prüfung („…/sorry/…“), falls YouTube dorthin umgeleitet hat */
     @Volatile
     var pruefSeite = ""
@@ -1356,6 +1476,8 @@ import android.os.Bundle
  *
  *  - ab 1.20 (API 8): „info“ meldet „freigabe“ (Zeit der letzten gelösten Sperre), Fehler tragen „wege“ (was versucht wurde);
  *    Fenster [Anmelden] mit art=captcha und url=<gesperrtes Video>
+ *  - ab 1.21 (API 9): „streams“ kommt bei einer Sperre über die unsichtbare YouTube-Seite: netz=seite, weg=handy/rechner, nur „hls“ oder „kombi“;
+ *    extras „ohne“ = weg, dessen Adresse nicht ging. „captcha“ = Google verlangt wirklich ein Captcha. „aehnlich“ meldet netz=suche während einer Sperre
  *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
  */
@@ -1375,7 +1497,8 @@ class Schnittstelle : ContentProvider() {
                 )
                 // 1.12: 💿 alle Titel einer Playlist / eines Albums
                 "playlist" -> Werk.playlist(arg.orEmpty())
-                "streams" -> Werk.streams(arg.orEmpty())
+                // 1.21: „ohne“ = Fassungen der unsichtbaren Seite, deren Adresse der Player abgelehnt hat
+                "streams" -> Werk.streams(arg.orEmpty(), extras?.getString("ohne").orEmpty().split(',').filter { it.isNotBlank() }.toSet())
                 "test" -> Werk.test()
                 "weiter" -> Werk.weiter(arg.orEmpty())
                 "aehnlich" -> Werk.aehnlich(arg.orEmpty())
@@ -1407,6 +1530,289 @@ class Schnittstelle : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, s: String?, a: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<out String>?): Int = 0
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/SeitenRegeln.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/SeitenRegeln.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip.video
+
+/** 1.21: Regeln für die unsichtbare YouTube-Seite und die Ruhe während einer Sperre (reines Kotlin, Test: SeitenRegelnTest.kt im Ordner tools von AI Snip) */
+object SeitenRegeln {
+    enum class Adresse { HLS, DATEI, FALSCH }
+
+    /**
+     * Gehört die abgefangene Adresse wirklich zu diesem Video? [hls] = Adresse aus den Angaben der Seite, [dauer] = Länge in Sekunden (0 = unbekannt/live).
+     * Werbevideos haben eine andere Kennung bzw. Länge.
+     */
+    fun adresse(a: String, hls: String, dauer: Long): Adresse {
+        val host = a.substringAfter("://", "").substringBefore('/').substringBefore('?')
+        if (!host.endsWith(".googlevideo.com") && !host.endsWith(".youtube.com")) return Adresse.FALSCH
+        if (a.contains("/manifest/hls") || a.contains(".m3u8")) {
+            val id = kennung(a)
+            return if (hls.isBlank() || id.isBlank() || id == kennung(hls)) Adresse.HLS else Adresse.FALSCH
+        }
+        if (!a.contains("/videoplayback") || a.contains("sabr=1")) return Adresse.FALSCH
+        val d = Regex("[?&/]dur[=/]([\\d.]+)").find(a)?.groupValues?.get(1)?.toDoubleOrNull()
+        return if (d != null && dauer > 0 && kotlin.math.abs(d - dauer) > 5) Adresse.FALSCH else Adresse.DATEI
+    }
+
+    /** „…/id/4f3a….1/…“ → 4f3a… */
+    private fun kennung(a: String) = Regex("/id/([^/]+)").find(a)?.groupValues?.get(1)?.substringBefore('.').orEmpty()
+
+    /** Ein Satz fürs Protokoll */
+    fun bericht(weg: String, status: String, grund: String, was: String, ms: Long): String =
+        "$weg: " + listOf(status.ifBlank { "keine Antwort" }, grund.take(80), was, "%.1f s".format(java.util.Locale.GERMANY, ms / 1000.0)).filter { it.isNotBlank() }.joinToString(", ")
+}
+
+/**
+ * Ruhe während einer Sperre: Der normale Weg wird nur nach 2, 5, 10 und 15 Minuten und danach alle 15 Minuten neu versucht – mit genau einer Anfrage.
+ * Jede weitere Anfrage hält die Sperre nur am Leben.
+ */
+class SperrPlan(private val uhr: () -> Long) {
+    var seit = 0L
+        private set
+    var probeUm = 0L
+        private set
+
+    @get:Synchronized
+    val gesperrt: Boolean get() = seit > 0L
+
+    /** Darf der normale Weg jetzt gefragt werden? Belegt den Termin gleich – zwei gleichzeitige Abrufe ergeben nur eine Anfrage */
+    @Synchronized
+    fun darf(): Boolean {
+        if (seit == 0L) return true
+        val jetzt = uhr()
+        if (jetzt < probeUm) return false
+        probeUm = naechste(jetzt)
+        return true
+    }
+
+    @Synchronized
+    fun zu() {
+        val jetzt = uhr()
+        if (seit == 0L) seit = jetzt
+        probeUm = naechste(jetzt)
+    }
+
+    @Synchronized
+    fun frei() { seit = 0L; probeUm = 0L }
+
+    private fun naechste(jetzt: Long): Long = STUFEN.map { seit + it * MIN }.firstOrNull { it > jetzt + MIN / 2 } ?: (jetzt + 15 * MIN)
+
+    private companion object {
+        const val MIN = 60_000L
+        val STUFEN = longArrayOf(2, 5, 10, 15)
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/SeitenWeg.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/SeitenWeg.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip.video
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * 1.21: Der Weg, der auch während einer Sperre geht: Die normale YouTube-Seite läuft unsichtbar (mit der Anmeldung aus dem Fenster) und rechnet die
+ * Videoadresse selbst aus. „seite.js“ fängt sie ab, bevor etwas abgespielt wird – das Video läuft ganz normal in AI Snip.
+ * Zwei Fassungen der Seite: „handy“ (iPhone-Seite, spielt HLS von Haus aus) und „rechner“ (Safari am Mac).
+ */
+object SeitenWeg {
+    private enum class Art(val kurz: String, val adresse: String, val kennung: String, val breit: Int, val hoch: Int) {
+        HANDY(
+            "handy", "https://m.youtube.com/watch?v=",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1", 430, 932
+        ),
+        RECHNER(
+            "rechner", "https://www.youtube.com/watch?v=",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15", 1366, 820
+        )
+    }
+
+    class Ergebnis(val json: JSONObject?, val bericht: String)
+
+    private val haupt = Handler(Looper.getMainLooper())
+    private const val HOECHSTENS_MS = 20_000L
+    /** so lange auf die fertige Adresse warten, wenn die Seite selbst schon eine HLS-Adresse nennt */
+    private const val NACHFRIST_MS = 6_000L
+    /** was zuletzt ging, zuerst */
+    @Volatile
+    private var zuletzt = Art.HANDY
+
+    fun id(url: String): String? = Regex("(?:v=|youtu\\.be/|shorts/|embed/|live/)([\\w-]{11})").find(url)?.groupValues?.get(1)
+
+    /** Läuft blockierend (nie auf dem Haupt-Thread). [ohne] = Fassungen, deren Adresse der Player gerade abgelehnt hat */
+    @Synchronized
+    fun holen(ctx: Context, url: String, ohne: Set<String> = emptySet()): Ergebnis {
+        val id = id(url) ?: return Ergebnis(null, "Seite: keine Video-Kennung")
+        if (Looper.myLooper() == Looper.getMainLooper()) return Ergebnis(null, "Seite: falscher Thread")
+        val berichte = ArrayList<String>()
+        for (art in Art.entries.sortedBy { it != zuletzt }) {
+            if (art.kurz in ohne) { berichte += art.kurz + ": Adresse ging nicht"; continue }
+            val v = Versuch(ctx.applicationContext, art, id)
+            val o = try { v.los() } catch (e: Throwable) { v.fehler = e.javaClass.simpleName; null }
+            berichte += v.bericht(o)
+            if (o != null) { zuletzt = art; return Ergebnis(o, berichte.joinToString(" · ")) }
+        }
+        return Ergebnis(null, berichte.joinToString(" · "))
+    }
+
+    private class Versuch(val ctx: Context, val art: Art, val id: String) {
+        private val fertig = CountDownLatch(1)
+        private val start = System.currentTimeMillis()
+        private var web: WebView? = null
+        @Volatile private var daten: JSONObject? = null
+        @Volatile private var hls = ""
+        @Volatile private var datei = ""
+        @Volatile private var umleitung = ""
+        @Volatile var fehler = ""
+
+        fun los(): JSONObject? {
+            haupt.post { try { bauen() } catch (e: Throwable) { fehler = e.javaClass.simpleName; fertig.countDown() } }
+            try {
+                fertig.await(HOECHSTENS_MS, TimeUnit.MILLISECONDS)
+            } finally {
+                haupt.post { try { web?.stopLoading(); web?.loadUrl("about:blank"); web?.destroy() } catch (_: Throwable) { }; web = null }
+            }
+            val d = daten ?: return null
+            // keine fertige Adresse abgefangen: die aus den Angaben der Seite versuchen
+            val h = hls.ifBlank { if (datei.isBlank()) d.optString("hls") else "" }
+            if (h.isBlank() && datei.isBlank()) return null
+            return alsJson(d, h, datei)
+        }
+
+        fun bericht(o: JSONObject?): String {
+            val d = daten
+            val was = when {
+                fehler.isNotBlank() -> fehler
+                umleitung.isNotBlank() -> "umgeleitet nach $umleitung"
+                hls.isNotBlank() -> "HLS vom Player"
+                datei.isNotBlank() -> "MP4 vom Player"
+                o != null -> "HLS aus der Seite"
+                d != null && d.optString("status") == "OK" -> "keine Adresse (" + d.optInt("formate") + " Formate, " + d.optInt("offen") + " offen" + (if (d.optBoolean("sabr")) ", sabr" else "") + ")"
+                else -> ""
+            }
+            return SeitenRegeln.bericht(art.kurz, d?.optString("status").orEmpty(), if (d?.optString("status") == "OK") "" else d?.optString("grund").orEmpty(), was, System.currentTimeMillis() - start)
+        }
+
+        /** Meldungen aus „seite.js“ */
+        private inner class Bruecke {
+            @JavascriptInterface
+            fun melde(text: String) {
+                val j = try { JSONObject(text) } catch (_: Exception) { return }
+                when (j.optString("art")) {
+                    "umleitung" -> { umleitung = j.optString("wohin"); fertig.countDown() }
+                    "daten" -> {
+                        if (j.optString("id").let { it.isNotBlank() && it != id }) return
+                        daten = j
+                        if (j.optString("status") != "OK") fertig.countDown()
+                        else if (j.optString("hls").isNotBlank()) haupt.postDelayed({ fertig.countDown() }, NACHFRIST_MS)
+                    }
+                    "adresse" -> {
+                        val a = j.optString("adresse")
+                        val d = daten ?: return
+                        when (SeitenRegeln.adresse(a, d.optString("hls"), if (d.optBoolean("live")) 0L else d.optLong("dauer"))) {
+                            SeitenRegeln.Adresse.HLS -> { hls = a; fertig.countDown() }
+                            SeitenRegeln.Adresse.DATEI -> { datei = a; fertig.countDown() }
+                            SeitenRegeln.Adresse.FALSCH -> {}
+                        }
+                    }
+                }
+            }
+        }
+
+        @SuppressLint("SetJavaScriptEnabled")
+        private fun bauen() {
+            val w = WebView(ctx)
+            web = w
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(w, true)
+            // Ohne diese Angabe zeigt YouTube in der EU erst die Cookie-Frage
+            if ("SOCS=" !in cm.getCookie("https://www.youtube.com").orEmpty()) cm.setCookie("https://www.youtube.com", "SOCS=CAI; Domain=.youtube.com; Path=/; Secure")
+            w.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                blockNetworkImage = true
+                userAgentString = art.kennung
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) WebSettingsCompat.setRequestedWithHeaderOriginAllowList(w.settings, emptySet())
+            val skript = ctx.assets.open("seite.js").use { it.readBytes().toString(Charsets.UTF_8) }
+            w.addJavascriptInterface(Bruecke(), "AiSnip")
+            val frueh = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            if (frueh) WebViewCompat.addDocumentStartJavaScript(w, skript, setOf("*"))
+            w.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) { if (!frueh) view.evaluateJavascript(skript, null) }
+
+                // keine Sprünge in andere Apps (youtube://, itms-apps://)
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = request.url.scheme != "https"
+
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    if (UNNOETIG.containsMatchIn(request.url.toString())) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    fehler = "Browser abgestürzt"
+                    fertig.countDown()
+                    return true
+                }
+            }
+            // unsichtbar, aber mit Größe – sonst startet der Player der Seite nicht
+            val dichte = ctx.resources.displayMetrics.density
+            val b = (art.breit * dichte).toInt()
+            val h = (art.hoch * dichte).toInt()
+            w.measure(View.MeasureSpec.makeMeasureSpec(b, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+            w.layout(0, 0, b, h)
+            w.onResume()
+            w.loadUrl(art.adresse + id)
+        }
+
+        private fun alsJson(d: JSONObject, h: String, mp4: String): JSONObject {
+            val ut = JSONArray()
+            val roh = d.optJSONArray("untertitel") ?: JSONArray()
+            for (i in 0 until roh.length()) {
+                val u = roh.optJSONObject(i) ?: continue
+                val a = u.optString("url")
+                if (a.isNotBlank()) ut.put(u.put("url", if ("fmt=" in a) a else "$a&fmt=vtt").put("mime", "text/vtt"))
+            }
+            val kombi = JSONArray()
+            if (mp4.isNotBlank()) kombi.put(JSONObject().put("url", mp4).put("mime", "video/mp4").put("hoehe", 360).put("fps", 30).put("codec", ""))
+            val kanalId = d.optString("kanalId")
+            return JSONObject().put("ok", true).put("api", Werk.API)
+                .put("url", "https://www.youtube.com/watch?v=$id").put("titel", d.optString("titel")).put("kanal", d.optString("kanal"))
+                .put("kanalUrl", if (kanalId.isBlank()) "" else "https://www.youtube.com/channel/$kanalId").put("dauer", d.optLong("dauer"))
+                .put("bild", d.optString("bild").ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }).put("kanalBild", "").put("abos", -1L)
+                .put("live", d.optBoolean("live")).put("aufrufe", d.optLong("aufrufe")).put("likes", -1L).put("beschreibung", d.optString("text"))
+                .put("datum", d.optLong("datum")).put("hls", h).put("dash", "")
+                .put("netz", "seite").put("weg", art.kurz).put("konto", Konto.da)
+                .put("kopf", JSONObject().put("User-Agent", art.kennung).put("Origin", art.adresse.substringBefore("/watch")).put("Referer", art.adresse.substringBefore("watch")))
+                .put("kombi", kombi).put("video", JSONArray()).put("videoAlle", JSONArray()).put("audio", JSONArray())
+                .put("untertitel", ut).put("storyboards", JSONArray()).put("kapitel", JSONArray())
+        }
+    }
+
+    /** Bilder, Werbung, Statistik: nicht laden (spart Daten und Zeit) */
+    private val UNNOETIG = Regex("(?i)(i\\.ytimg\\.com|yt3\\.|googleads|doubleclick\\.net|/pagead/|google-analytics|googlesyndication|fonts\\.gstatic)")
 }
 AISNIP_EOF
 
@@ -1599,7 +2005,7 @@ private fun Seite(stand: Int) {
                         }
                         test = if (o.optBoolean("ok")) {
                             "✅ YouTube läuft (" + "%.1f".format(Locale.GERMANY, o.optLong("ms") / 1000.0) + " s" +
-                                (if (o.optString("netz") == "mobil") " · über Mobilfunk" else "") +
+                                (when (o.optString("netz")) { "mobil" -> " · über Mobilfunk"; "seite" -> " · über die YouTube-Seite"; else -> "" }) +
                                 (if (o.optBoolean("konto")) " · mit Konto" else " · ohne Konto") + ")"
                         } else "❌ " + o.optString("text")
                         testet = false
@@ -1607,14 +2013,27 @@ private fun Seite(stand: Int) {
                     }
                 }
             ) { Text("▶ YouTube testen") }
-            if (test.isNotBlank()) Text(test, style = MaterialTheme.typography.bodyMedium)
+            // 1.21: der Weg für die Sperre – auch ohne Sperre ausprobieren
+            OutlinedButton(
+                enabled = !testet,
+                onClick = {
+                    testet = true
+                    test = "⏳ Probiert den Ersatzweg … (bis zu 40 s)"
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) { try { Werk.seiteTesten(ctx) } catch (e: Throwable) { SeitenWeg.Ergebnis(null, e.toString().take(200)) } }
+                        test = (if (r.json != null) "✅ Ersatzweg geht\n" else "❌ Ersatzweg geht nicht\n") + r.bericht
+                        testet = false
+                    }
+                }
+            ) { Text("🧪 Ersatzweg testen (bei YouTube-Sperre)") }
+            if (test.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer { Text(test, style = MaterialTheme.typography.bodyMedium) }
         }
 
         Karte {
             Text("🔑 YouTube-Konto (nur bei Sperre)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
-                "Standard ist ohne Konto. Sperrt YouTube („Bestätige, dass du kein Bot bist“), versucht das Modul es zuerst über " +
-                    "Mobilfunk, dann mit dem Konto – und schaltet alle 2 Stunden zurück, sobald es ohne geht.\n\n" +
+                "Standard ist ohne Konto. Sperrt YouTube („Bestätige, dass du kein Bot bist“), versucht das Modul es über Mobilfunk und über eine " +
+                    "unsichtbare YouTube-Seite mit diesem Konto. Nach 2, 5, 10 und 15 Minuten prüft es, ob es wieder normal geht.\n\n" +
                     "⚠ Fremde Apps sind gegen YouTubes Regeln. Nimm am besten ein Zweitkonto nur für AI Snip, nicht dein Hauptkonto.",
                 style = MaterialTheme.typography.bodySmall
             )
@@ -1976,12 +2395,14 @@ import org.schabi.newpipe.extractor.stream.StreamType
 
 /**
  * Die eigentliche Arbeit: YouTube durchsuchen und die Videoadressen holen – ohne Werbung.
- * Bei einer Sperre stufenweise: 1. Mobilfunk · 2. Konto (falls hinterlegt) · sonst Fehler „bot“/„captcha“ an AI Snip.
+ * Suche, Kanäle, Kommentare bei einer Sperre: 1. Mobilfunk · 2. Konto (falls hinterlegt).
+ * Videoadressen (1.21): 1. normal · 2. Mobilfunk · 3. die unsichtbare YouTube-Seite ([SeitenWeg]) – sonst Fehler „bot“/„captcha“ an AI Snip.
+ * Das Konto hilft bei Videoadressen nur über die Seite: Der normale Abruf geht an youtubei.googleapis.com und nimmt keine Anmeldung an.
  * Antworten sind JSON (Version [API]) – AI Snip kennt nur dieses Format, keinen Code des Moduls.
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 8
+    const val API = 9
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -2124,14 +2545,116 @@ object Werk {
 
     private const val MOBIL_ZUERST_MS = 15 * 60_000L
 
+    // ---------- 1.21: Sperre bei Videoadressen ----------
+    /** Ruhe während der Sperre: der normale Weg wird nur nach 2, 5, 10, 15 Min. neu versucht */
+    val plan = SperrPlan { System.currentTimeMillis() }
+    /** Auch der Mobilfunk war zu: solange nicht wieder fragen */
+    @Volatile
+    private var mobilRuheBis = 0L
+    /** Titel zuletzt geholter Videos – für „ähnliche Videos“ über die Suche */
+    private val titelVon = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun uhrzeit(t: Long) = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date(t))
+
+    /**
+     * Videoadressen holen, was auch immer YouTube sperrt. [ohne] = Fassungen der Seite, deren Adresse der Player abgelehnt hat (ab API 9).
+     */
+    fun streams(url: String, ohne: Set<String> = emptySet()): JSONObject {
+        val wege = ArrayList<String>()
+        var sperrArt = "bot"
+        if (plan.darf()) {
+            try {
+                val o = ausInfo(mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) }, "normal")
+                plan.frei()
+                mobilRuheBis = 0L
+                Konto.letzterFehler = ""
+                Konto.pruefSeite = ""
+                return o.also { merken(url, it) }
+            } catch (e: Exception) {
+                if (!gesperrt(e)) throw e
+                sperrArt = art(e)
+                Konto.letzterFehler = sperrArt
+                plan.zu()
+                wege += (if (Netz.imWlan(app)) "WLAN: " else "Netz: ") + sperrArt
+            }
+        } else wege += "normaler Weg: Pause bis " + uhrzeit(plan.probeUm)
+        fun mobil(): JSONObject? {
+            if (!Konto.mobilVersuch || !Netz.imWlan(app)) return null
+            if (System.currentTimeMillis() < mobilRuheBis) { wege += "Mobilfunk: Pause bis " + uhrzeit(mobilRuheBis); return null }
+            try {
+                Netz.mitMobil(app) { StreamInfo.getInfo(ServiceList.YouTube, url) }?.let { return ausInfo(it, "mobil") }
+                wege += "Mobilfunk: kein Netz"
+            } catch (e: Exception) {
+                // schlechtes Netz ist kein Grund, die Seite nicht mehr zu versuchen
+                if (!gesperrt(e) && art(e) != "netz") throw e
+                mobilRuheBis = System.currentTimeMillis() + 10 * 60_000L
+                wege += "Mobilfunk: " + art(e)
+            }
+            return null
+        }
+        fun seite(): JSONObject? {
+            val r = SeitenWeg.holen(app, url, ohne)
+            wege += r.bericht
+            return r.json
+        }
+        // zuerst, was in dieser Sperre schon einmal ging
+        val o = if (Konto.letzterWeg == "seite") seite() ?: mobil() else mobil() ?: seite()
+        if (o != null) {
+            Konto.letzterWeg = o.optString("netz")
+            return o.put("wege", wege.joinToString(" · ")).also { merken(url, it) }
+        }
+        throw Fehler(
+            if (Konto.pruefSeite.isNotBlank()) "captcha" else sperrArt,
+            when {
+                Konto.pruefSeite.isNotBlank() -> "YouTube möchte ein Captcha"
+                Konto.da -> "YouTube sperrt gerade – AI Snip versucht es von selbst weiter"
+                else -> "YouTube sperrt gerade – mit „🔑 Anmelden“ geht es meist sofort"
+            },
+            wege.joinToString(" · ")
+        )
+    }
+
+    private fun merken(url: String, o: JSONObject) {
+        if (titelVon.size > 300) titelVon.clear()
+        SeitenWeg.id(url)?.let { titelVon[it] = o.optString("titel") }
+    }
+
+    /** 🧪 Den Ersatzweg jetzt ausprobieren, auch ohne Sperre (Knopf im Modul) */
+    fun seiteTesten(ctx: Context): SeitenWeg.Ergebnis { init(ctx); return SeitenWeg.holen(app, TESTVIDEO) }
+
+    /** Geht das Video jetzt über die unsichtbare Seite (mit der Anmeldung aus dem Fenster)? */
+    fun gehtSeite(ctx: Context, url: String): Boolean {
+        init(ctx)
+        val o = SeitenWeg.holen(app, url.ifBlank { TESTVIDEO }).json ?: return false
+        Konto.letzterWeg = "seite"
+        merken(url, o)
+        return true
+    }
+
+    /** Während einer Sperre: ähnliche Videos über die Suche (die ist nicht gesperrt) statt über die Videoauskunft */
+    private fun aehnlichSuche(url: String): JSONObject {
+        val id = SeitenWeg.id(url).orEmpty()
+        val titel = titelVon[id]?.ifBlank { null } ?: try {
+            val a = NewPipe.getDownloader().get("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D$id")
+            JSONObject(a.responseBody() ?: "{}").optString("title")
+        } catch (_: Exception) {
+            ""
+        }
+        val worte = titel.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 2 }.take(6).joinToString(" ")
+        val o = JSONObject().put("ok", true).put("api", API).put("netz", "suche").put("konto", false)
+        if (worte.isBlank()) return o.put("treffer", JSONArray())
+        val alle = Suche.sucheGefiltert(worte, JSONObject(), 25).optJSONArray("treffer") ?: JSONArray()
+        val l = JSONArray()
+        for (i in 0 until alle.length()) alle.optJSONObject(i)?.takeIf { SeitenWeg.id(it.optString("url")) != id }?.let { l.put(it) }
+        return o.put("treffer", l)
+    }
+
     /**
      * 1.20: Lässt YouTube dieses Video jetzt durch? „ok“ oder „bot“/„captcha“/„netz“. Ist das Video selbst weg (privat, gelöscht …), ist die Sperre trotzdem gelöst.
      * [mobil] = über Mobilfunk („kein“ = nicht verfügbar)
      */
-    fun geht(ctx: Context, url: String, mitKonto: Boolean, mobil: Boolean = false): String {
+    fun geht(ctx: Context, url: String, mobil: Boolean = false): String {
         init(ctx)
-        val vorher = Konto.aktiv
-        if (vorher != mitKonto) Konto.aktiv = mitKonto
         return try {
             val u = url.ifBlank { TESTVIDEO }
             if (mobil) Netz.mitMobil(app) { StreamInfo.getInfo(ServiceList.YouTube, u) } ?: return "kein"
@@ -2139,26 +2662,14 @@ object Werk {
             "ok"
         } catch (e: Exception) {
             art(e).let { if (it == "bot" || it == "captcha" || it == "netz") it else "ok" }
-        } finally {
-            if (vorher != mitKonto) Konto.aktiv = vorher
         }
     }
 
-    fun mobilMerken() { Konto.mobilVersuch = true; Konto.mobilZuerstBis = System.currentTimeMillis() + MOBIL_ZUERST_MS }
-
-    /** Nach dem Anmelden: klappt ein Testvideo mit dem Konto? „ok“ oder die Fehlerart */
-    fun kontoTesten(ctx: Context): String {
-        init(ctx)
-        val vorher = Konto.aktiv
-        Konto.aktiv = true
-        return try {
-            StreamInfo.getInfo(ServiceList.YouTube, TESTVIDEO)
-            "ok"
-        } catch (e: Exception) {
-            art(e)
-        } finally {
-            Konto.aktiv = vorher
-        }
+    fun mobilMerken() {
+        Konto.mobilVersuch = true
+        Konto.mobilZuerstBis = System.currentTimeMillis() + MOBIL_ZUERST_MS
+        mobilRuheBis = 0L
+        Konto.letzterWeg = "mobil"
     }
 
     /** Stufe 3: Ist das Konto wegen einer Sperre aktiv, alle 2 Stunden prüfen, ob es ohne wieder geht */
@@ -2349,7 +2860,6 @@ object Werk {
             .put("netz", netz).put("konto", konto)
     }
 
-    /** Ähnliche Videos (YouTube-Vorschläge zu einem Video) */
     /** 💬 Kommentare (Top zuerst) – erste Seite mit Gesamtzahl */
     fun kommentare(url: String): JSONObject {
         val (info, netz, konto) = mitStufen { org.schabi.newpipe.extractor.comments.CommentsInfo.getInfo(ServiceList.YouTube, url) }
@@ -2393,11 +2903,19 @@ object Werk {
         return a
     }
 
+    /** Ähnliche Videos (YouTube-Vorschläge zu einem Video). 1.21: während einer Sperre keine einzige Anfrage an die gesperrte Stelle */
     fun aehnlich(url: String): JSONObject {
-        val (info, netz, konto) = mitStufen { mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) } }
+        if (plan.gesperrt) return aehnlichSuche(url)
+        val info = try {
+            mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) }
+        } catch (e: Exception) {
+            if (!gesperrt(e)) throw e
+            plan.zu()
+            return aehnlichSuche(url)
+        }
         return JSONObject().put("ok", true).put("api", API)
             .put("treffer", trefferJson(info.relatedItems.filterIsInstance<StreamInfoItem>()))
-            .put("netz", netz).put("konto", konto)
+            .put("netz", "normal").put("konto", false)
     }
 
     private fun kanalTab(kanalUrl: String): org.schabi.newpipe.extractor.linkhandler.ListLinkHandler {
@@ -2434,8 +2952,7 @@ object Werk {
     }
 
     // ---------- Videoadressen ----------
-    fun streams(url: String): JSONObject {
-        val (info, netz, konto) = mitStufen { mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) } }
+    private fun ausInfo(info: StreamInfo, netz: String): JSONObject {
         val dauer = info.duration
         val o = JSONObject().put("ok", true).put("api", API)
             .put("url", info.url).put("titel", info.name ?: "").put("kanal", info.uploaderName ?: "")
@@ -2454,7 +2971,7 @@ object Werk {
         }
         o
             .put("hls", info.hlsUrl ?: "").put("dash", info.dashMpdUrl ?: "")
-            .put("netz", netz).put("konto", konto)
+            .put("netz", netz).put("konto", false)
             // Kopfzeilen, die der Player beim Abspielen schicken sollte
             .put("kopf", JSONObject().put("User-Agent", UA).put("Origin", "https://www.youtube.com").put("Referer", "https://www.youtube.com/"))
         try {
@@ -2556,7 +3073,7 @@ object Werk {
         val start = System.currentTimeMillis()
         val o = streams(TESTVIDEO)
         val gut = o.optJSONArray("audio")?.length() ?: 0
-        if (gut == 0 && (o.optJSONArray("kombi")?.length() ?: 0) == 0) throw Fehler("sonst", "Test-Video ohne abspielbare Adresse")
+        if (gut == 0 && (o.optJSONArray("kombi")?.length() ?: 0) == 0 && o.optString("hls").isBlank()) throw Fehler("sonst", "Test-Video ohne abspielbare Adresse")
         Konto.letzterFehler = ""
         return JSONObject().put("ok", true).put("api", API).put("ms", System.currentTimeMillis() - start)
             .put("netz", o.optString("netz")).put("konto", o.optBoolean("konto"))
@@ -2568,6 +3085,7 @@ object Werk {
         .put("kontoDa", Konto.da).put("kontoAktiv", Konto.aktiv).put("kontoSeit", Konto.aktivSeit)
         .put("naechsteProbe", if (Konto.aktiv) Konto.letzteProbe + 2 * 3_600_000L else 0L)
         .put("mobilVersuch", Konto.mobilVersuch).put("letzterFehler", Konto.letzterFehler)
+        .put("captcha", Konto.pruefSeite.isNotBlank()).put("sperreSeit", plan.seit).put("probeUm", plan.probeUm)
         .put("freigabe", Konto.freigabeUm).put("mobilZuerstBis", Konto.mobilZuerstBis)
 
     fun fehlerJson(e: Throwable): JSONObject {
@@ -2575,7 +3093,7 @@ object Werk {
         if (a == "bot" || a == "captcha") Konto.letzterFehler = a
         return JSONObject().put("ok", false).put("api", API).put("fehler", a)
             .put("text", (e as? Fehler)?.text ?: (e.message ?: e.javaClass.simpleName).take(200))
-            .put("kontoDa", Konto.da).put("wege", (e as? Fehler)?.wege.orEmpty())
+            .put("kontoDa", Konto.da).put("captcha", Konto.pruefSeite.isNotBlank()).put("wege", (e as? Fehler)?.wege.orEmpty())
     }
 }
 AISNIP_EOF
