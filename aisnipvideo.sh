@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.24 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.25 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,12 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.25 – Proxy
+
+- 🛡 Videosuche und einzelne Videos können über den Proxy laufen, den du in AI Snip einrichtest. Standard aus.
+- Deine Anmeldung bei YouTube wird dabei nie mitgeschickt.
+- Gehört zu AI Snip 4.66.
+
 ## Neu in Modul 1.24 – Reiter eines Kanals
 
 - 📺 Liest alle Reiter eines Kanals: Videos, Lives, Shorts, Playlists und Podcasts. Vorher kam nur „Videos“, Lives fehlten.
@@ -168,7 +174,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.24
+1.25
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1361,7 +1367,10 @@ class Laden : Downloader() {
     override fun execute(request: Request): Response {
         val url = request.url()
         val ziel = URL(url)
-        val con = (Netz.mobil?.openConnection(ziel) ?: ziel.openConnection()) as HttpURLConnection
+        // 🛡 1.25: über die Weiterleitung von AI Snip (Proxy des Nutzers) – dann nie über Mobilfunk und nie mit dem Google-Konto
+        val umleitung = Umleitung.port.get() ?: 0
+        val con = (if (umleitung > 0) ziel.openConnection(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", umleitung)))
+        else Netz.mobil?.openConnection(ziel) ?: ziel.openConnection()) as HttpURLConnection
         con.requestMethod = request.httpMethod()
         con.connectTimeout = 15_000
         con.readTimeout = 30_000
@@ -1376,7 +1385,7 @@ class Laden : Downloader() {
         // 🌍 1.19: Sprache aus AI Snip (App-Sprache) statt fest Deutsch
         if (con.getRequestProperty("Accept-Language").isNullOrBlank()) con.setRequestProperty("Accept-Language", Sprache.acceptLanguage())
         // Konto/Captcha-Cookies ERGÄNZEN – die eigenen Cookies der Bibliothek (z. B. Zustimmung) bleiben erhalten
-        Konto.kopf(url).forEach { (k, v) ->
+        (if (umleitung > 0) emptyMap<String, String>() else Konto.kopf(url)).forEach { (k, v) ->
             val alt = if (k.equals("Cookie", ignoreCase = true)) con.getRequestProperty("Cookie") else null
             con.setRequestProperty(k, if (alt.isNullOrBlank()) v else "$alt; $v")
         }
@@ -1403,10 +1412,16 @@ class Laden : Downloader() {
         val kopf = con.headerFields.filterKeys { it != null }.mapKeys { it.key!! }
         val zuletzt = con.url.toString()
         // YouTube leitet bei Sperren auf google.com/sorry/ um → wie 429 behandeln
-        if (zuletzt.contains("google.com/sorry")) Konto.pruefSeite = zuletzt
+        if (zuletzt.contains("google.com/sorry") && umleitung == 0) Konto.pruefSeite = zuletzt
         if (zuletzt.contains("google.com/sorry")) throw ReCaptchaException("reCaptcha Challenge requested", zuletzt)
         return Response(code, con.responseMessage ?: "", kopf, text, zuletzt)
     }
+}
+
+/** 🛡 1.25: Port der Weiterleitung in AI Snip für die laufende Anfrage (0 = direkt) */
+object Umleitung {
+    val port = InheritableThreadLocal<Int?>()
+    fun an() = (port.get() ?: 0) > 0
 }
 
 /** Mobilfunk statt WLAN für einzelne Anfragen (andere Internet-Adresse = YouTube-Sperre oft weg) */
@@ -1500,6 +1515,8 @@ import android.os.Bundle
  *
  *  - ab 1.24 (API 10): „kanal“ mit extras „reiter“ (videos, lives, shorts, playlists, podcasts, suche), „p“ und „text“; Antwort dazu „reiter“, „sortierung“, „listen“
  *
+ *  - ab 1.25 (API 11): extras „proxy“ (Port auf 127.0.0.1) = diese Anfrage über den Proxy des Nutzers, ohne Konto und ohne Ausweichwege; „streams“ meldet dann netz=proxy
+ *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
  */
 class Schnittstelle : ContentProvider() {
@@ -1510,6 +1527,8 @@ class Schnittstelle : ContentProvider() {
             Werk.init(context!!)
             // 🌍 1.19: App-Sprache von AI Snip (ältere AI-Snip-Versionen schicken nichts → Deutsch)
             Sprache.setzen(extras?.getString("hl"), extras?.getString("gl"))
+            // 🛡 1.25: „proxy“ = Port der Weiterleitung auf diesem Handy (nur 127.0.0.1)
+            Umleitung.port.set((extras?.getInt("proxy", 0) ?: 0).takeIf { it in 1024..65535 })
             when (method) {
                 "info" -> Werk.info()
                 "suche" -> Werk.suche(
@@ -1542,6 +1561,8 @@ class Schnittstelle : ContentProvider() {
             }
         } catch (e: Throwable) {
             Werk.fehlerJson(e)
+        } finally {
+            Umleitung.port.remove()
         }
         return Bundle().apply { putString("json", json.toString()) }
     }
@@ -2445,7 +2466,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 10
+    const val API = 11
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -2603,6 +2624,8 @@ object Werk {
      * Videoadressen holen, was auch immer YouTube sperrt. [ohne] = Fassungen der Seite, deren Adresse der Player abgelehnt hat (ab API 9).
      */
     fun streams(url: String, ohne: Set<String> = emptySet()): JSONObject {
+        // 🛡 1.25: über den Proxy des Nutzers – nur dieser eine Weg, die Sperre des eigenen Netzes bleibt davon unberührt
+        if (Umleitung.an()) return ausInfo(mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) }, "proxy").also { merken(url, it) }
         val wege = ArrayList<String>()
         var sperrArt = "bot"
         if (plan.darf()) {
@@ -2955,11 +2978,11 @@ object Werk {
             SeitenWeg.id(url)?.let { Suche.aehnlich(it) }?.let { return it.put("netz", "normal").put("konto", false) }
         } catch (_: Exception) {
         }
-        if (plan.gesperrt) return aehnlichSuche(url)
+        if (plan.gesperrt && !Umleitung.an()) return aehnlichSuche(url)
         val info = try {
             mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) }
         } catch (e: Exception) {
-            if (!gesperrt(e)) throw e
+            if (!gesperrt(e) || Umleitung.an()) throw e
             plan.zu()
             return aehnlichSuche(url)
         }
@@ -3154,7 +3177,7 @@ object Werk {
 
     fun fehlerJson(e: Throwable): JSONObject {
         val a = (e as? Fehler)?.art ?: art(e)
-        if (a == "bot" || a == "captcha") Konto.letzterFehler = a
+        if ((a == "bot" || a == "captcha") && !Umleitung.an()) Konto.letzterFehler = a
         return JSONObject().put("ok", false).put("api", API).put("fehler", a)
             .put("text", (e as? Fehler)?.text ?: (e.message ?: e.javaClass.simpleName).take(200))
             .put("kontoDa", Konto.da).put("captcha", Konto.pruefSeite.isNotBlank()).put("wege", (e as? Fehler)?.wege.orEmpty())
