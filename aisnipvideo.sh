@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.25 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.26 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,11 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.26 – Ländersperren
+
+- 🌍 Erkennt, wenn ein Video nur in deinem Land gesperrt ist, und meldet AI Snip, wo es frei ist. Vorher hieß es nur „nicht verfügbar“, und das erst nach 13 Sekunden.
+- Gehört zu AI Snip 4.67.
+
 ## Neu in Modul 1.25 – Proxy
 
 - 🛡 Videosuche und einzelne Videos können über den Proxy laufen, den du in AI Snip einrichtest. Standard aus.
@@ -174,7 +179,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.25
+1.26
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1477,6 +1482,33 @@ object Netz {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/LandRegeln.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/LandRegeln.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip.video
+
+/**
+ * 🌍 1.26: Ländersperre erkennen – ohne Android (Test: tools/LandRegelnTest.kt in AI Snip).
+ * Die Bibliothek erkennt sie nur an englischen Meldungen; auf Deutsch hieß es bloß „nicht verfügbar“. Darum die Videoseite auf Englisch lesen.
+ */
+object LandRegeln {
+    /** [gesperrt] = YouTube nennt das Land als Grund · [frei] = Länder, in denen das Video läuft (leer = nicht angegeben) */
+    data class Stand(val gesperrt: Boolean, val frei: List<String>)
+
+    private val GRUND = Regex("(in|from) (your|this) (country|region|location)|on copyright grounds in your|blocked it (in|from) your|not available in your|in (deinem|ihrem|diesem) land|in (deiner|ihrer) region", RegexOption.IGNORE_CASE)
+
+    fun lesen(html: String): Stand {
+        val i = html.indexOf("\"playabilityStatus\"")
+        if (i < 0) return Stand(false, emptyList())
+        val teil = html.substring(i, minOf(html.length, i + 6_000))
+        val status = Regex("\"status\"\\s*:\\s*\"([A-Z_]+)\"").find(teil)?.groupValues?.get(1).orEmpty()
+        // nur bis zum Ende dieses Abschnitts, sonst zählen Texte aus der Beschreibung mit
+        val ende = Regex("\"(streamingData|videoDetails|microformat|playbackTracking|captions)\"\\s*:").find(teil)?.range?.first ?: teil.length
+        val frei = Regex("\"availableCountries\"\\s*:\\s*\\[([^\\]]*)]").find(html)?.groupValues?.get(1)?.let { l -> Regex("\"([A-Z]{2})\"").findAll(l).map { it.groupValues[1] }.toList() }.orEmpty()
+        return Stand(status != "OK" && status.isNotEmpty() && GRUND.containsMatchIn(teil.substring(0, ende)), frei)
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/video/Schnittstelle.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/video/Schnittstelle.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip.video
@@ -1516,6 +1548,8 @@ import android.os.Bundle
  *  - ab 1.24 (API 10): „kanal“ mit extras „reiter“ (videos, lives, shorts, playlists, podcasts, suche), „p“ und „text“; Antwort dazu „reiter“, „sortierung“, „listen“
  *
  *  - ab 1.25 (API 11): extras „proxy“ (Port auf 127.0.0.1) = diese Anfrage über den Proxy des Nutzers, ohne Konto und ohne Ausweichwege; „streams“ meldet dann netz=proxy
+ *
+ *  - ab 1.26 (API 12): Fehler „land“ = in diesem Land gesperrt (auch auf Deutsch erkannt), dazu „laender“ = Länder, in denen das Video frei ist
  *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
  */
@@ -2466,7 +2500,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
  */
 object Werk {
     /** Version der Schnittstelle zu AI Snip – bei Änderungen am Format erhöhen */
-    const val API = 11
+    const val API = 12
 
     /** Ein sehr altes, stabiles Video für den Selbsttest */
     private const val TESTVIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
@@ -2489,7 +2523,7 @@ object Werk {
 
     // ---------- Fehler ----------
     /** [wege] (1.20) = was versucht wurde: „WLAN: bot · Mobilfunk: kein Netz · Konto: ruht bis 15:20“ – fürs Protokoll */
-    class Fehler(val art: String, val text: String, val wege: String = "") : Exception(text)
+    class Fehler(val art: String, val text: String, val wege: String = "", /** 1.26: hier ist das Video frei */ val laender: List<String> = emptyList()) : Exception(text)
 
     /** Fehlerart aus der Ausnahme (über Klassennamen – unabhängig von Bibliotheks-Versionen) */
     fun art(e: Throwable): String {
@@ -2532,12 +2566,32 @@ object Werk {
         return false
     }
 
-    private fun <T> mitWarten(block: () -> T): T {
+    /** 1.26: „nicht verfügbar“ – liegt es am Land? Dann gleich sagen (und nicht erst 13 Sekunden warten), dazu wo es frei ist */
+    private fun landPruefen(url: String, e: Throwable) {
+        val a = art(e)
+        if (a != "land" && a != "nicht_verfuegbar" && a != "sonst") return
+        // angekündigt oder privat: dafür nicht extra nachfragen
+        if (a != "land" && Regex("premier|live event|begin|start|privat|member|mitglied", RegexOption.IGNORE_CASE).containsMatchIn(generateSequence(e) { it.cause }.take(4).joinToString(" ") { it.message.orEmpty() })) return
+        val s = try {
+            val id = SeitenWeg.id(url) ?: return
+            val r = NewPipe.getDownloader().get(
+                "https://www.youtube.com/watch?v=$id&hl=en&bpctr=9999999999&has_verified=1",
+                mapOf("Accept-Language" to listOf("en-US,en;q=0.9"), "Cookie" to listOf("SOCS=CAE="))
+            )
+            LandRegeln.lesen(r.responseBody() ?: "")
+        } catch (_: Exception) {
+            null
+        }
+        if (a == "land" || s?.gesperrt == true) throw Fehler("land", "In diesem Land gesperrt", laender = s?.frei.orEmpty())
+    }
+
+    private fun <T> mitWarten(url: String = "", block: () -> T): T {
         var letzte: Exception? = null
         for (versuch in 0..2) {
             try {
                 return block()
             } catch (e: Exception) {
+                if (versuch == 0 && url.isNotEmpty()) landPruefen(url, e)
                 if (!warteFall(e)) throw e
                 letzte = e
                 if (versuch < 2) Thread.sleep(if (versuch == 0) 5_000L else 8_000L)
@@ -2625,12 +2679,12 @@ object Werk {
      */
     fun streams(url: String, ohne: Set<String> = emptySet()): JSONObject {
         // 🛡 1.25: über den Proxy des Nutzers – nur dieser eine Weg, die Sperre des eigenen Netzes bleibt davon unberührt
-        if (Umleitung.an()) return ausInfo(mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) }, "proxy").also { merken(url, it) }
+        if (Umleitung.an()) return ausInfo(mitWarten(url) { StreamInfo.getInfo(ServiceList.YouTube, url) }, "proxy").also { merken(url, it) }
         val wege = ArrayList<String>()
         var sperrArt = "bot"
         if (plan.darf()) {
             try {
-                val o = ausInfo(mitWarten { StreamInfo.getInfo(ServiceList.YouTube, url) }, "normal")
+                val o = ausInfo(mitWarten(url) { StreamInfo.getInfo(ServiceList.YouTube, url) }, "normal")
                 plan.frei()
                 mobilRuheBis = 0L
                 Konto.letzterFehler = ""
@@ -3179,6 +3233,7 @@ object Werk {
         val a = (e as? Fehler)?.art ?: art(e)
         if ((a == "bot" || a == "captcha") && !Umleitung.an()) Konto.letzterFehler = a
         return JSONObject().put("ok", false).put("api", API).put("fehler", a)
+            .also { o -> (e as? Fehler)?.laender?.takeIf { it.isNotEmpty() }?.let { o.put("laender", JSONArray(it)) } }
             .put("text", (e as? Fehler)?.text ?: (e.message ?: e.javaClass.simpleName).take(200))
             .put("kontoDa", Konto.da).put("captcha", Konto.pruefSeite.isNotBlank()).put("wege", (e as? Fehler)?.wege.orEmpty())
     }
