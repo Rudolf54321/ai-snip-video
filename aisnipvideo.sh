@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.26 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.27 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,12 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.27 – Shorts in voller Schärfe
+
+- 📱 Shorts und andere Hochkant-Videos laufen im Player jetzt bis 1080p (1080×1920). Vorher war bei 480×854 Schluss, weil die lange Seite als Höhe zählte.
+- Im Player stehen unter „HD ▾“ bei Shorts jetzt auch 720p und 1080p. Mit mobilen Daten gilt weiter deine Grenze aus den Einstellungen.
+- Gehört zu AI Snip 4.74, läuft auch mit 4.73.
+
 ## Neu in Modul 1.26 – Ländersperren
 
 - 🌍 Erkennt, wenn ein Video nur in deinem Land gesperrt ist, und meldet AI Snip, wo es frei ist. Vorher hieß es nur „nicht verfügbar“, und das erst nach 13 Sekunden.
@@ -179,7 +185,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.26
+1.27
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1551,6 +1557,8 @@ import android.os.Bundle
  *
  *  - ab 1.26 (API 12): Fehler „land“ = in diesem Land gesperrt (auch auf Deutsch erkannt), dazu „laender“ = Länder, in denen das Video frei ist
  *
+ *  - ab 1.27: „hoehe“ ist überall die kurze Seite („1080p“ = 1920×1080 oder 1080×1920), „video“ enthält damit auch bei Shorts alle Größen bis 1080p
+ *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
  */
 class Schnittstelle : ContentProvider() {
@@ -2490,6 +2498,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
+import org.schabi.newpipe.extractor.stream.VideoStream
 
 /**
  * Die eigentliche Arbeit: YouTube durchsuchen und die Videoadressen holen – ohne Werbung.
@@ -3124,7 +3133,7 @@ object Werk {
         val kombi = JSONArray()
         info.videoStreams.filter { it.isUrl }.forEach { s ->
             kombi.put(
-                JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("hoehe", s.height)
+                JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("hoehe", zeilen(s))
                     .put("fps", s.fps).put("codec", s.codec ?: "")
             )
         }
@@ -3132,8 +3141,8 @@ object Werk {
 
         // Nur Bild (HD) – mit fertigem DASH-Manifest, damit der Player in Stücken lädt (kein Drosseln)
         val video = JSONArray()
-        info.videoOnlyStreams.filter { it.isUrl && it.height in 1..1080 }.forEach { s ->
-            val j = JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("hoehe", s.height)
+        info.videoOnlyStreams.filter { it.isUrl && zeilen(it) in 1..1080 }.forEach { s ->
+            val j = JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("hoehe", zeilen(s))
                 .put("fps", s.fps).put("codec", s.codec ?: "").put("bitrate", s.bitrate)
             manifest(s.content, s.itagItem, s.deliveryMethod, dauer)?.let { j.put("manifest", it) }
             video.put(j)
@@ -3149,7 +3158,7 @@ object Werk {
                 0L
             }
             alle.put(
-                JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("hoehe", s.height)
+                JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("hoehe", zeilen(s))
                     .put("fps", s.fps).put("codec", s.codec ?: "").put("bitrate", s.bitrate).put("groesse", laenge)
                     .put("aufloesung", s.resolution ?: "")
             )
@@ -3197,6 +3206,12 @@ object Werk {
         o.put("kapitel", kap)
         return o
     }
+
+    /**
+     * 1.27: Bildhöhe wie in „1080p“, bei Hochkant (Shorts) die kurze Seite. YouTube nennt dort 1920 Zeilen: Deshalb fielen 720p und 1080p
+     * aus der Liste für den Player, und Shorts liefen höchstens mit 480×854.
+     */
+    private fun zeilen(s: VideoStream): Int = if (s.width > 0) minOf(s.width, s.height) else s.height
 
     private fun manifest(
         url: String, itag: org.schabi.newpipe.extractor.services.youtube.ItagItem?, art: DeliveryMethod, dauer: Long
