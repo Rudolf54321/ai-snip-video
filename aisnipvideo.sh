@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip Video 1.27 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
+# AI Snip Video 1.28 – erzeugt das komplette Android-Projekt im Ordner "aisnipvideo".
 # Freie Software unter GPL-3. Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnipvideo
@@ -8,6 +8,12 @@ cd aisnipvideo
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in Modul 1.28 – 1440p, 4K und mehr
+
+- 📺 Der Player bekommt jetzt auch alle Auflösungen über 1080p, soweit das Video sie hat und dein Handy sie abspielen kann.
+- Welche Auflösung läuft, stellst du in AI Snip ein: Einstellungen → Videos → Qualität & Daten, oder im Player unter „HD ▾“.
+- Gehört zu AI Snip 4.81. Mit älteren Versionen bleibt es bei 1080p.
+
 ## Neu in Modul 1.27 – Shorts in voller Schärfe
 
 - 📱 Shorts und andere Hochkant-Videos laufen im Player jetzt bis 1080p (1080×1920). Vorher war bei 480×854 Schluss, weil die lange Seite als Höhe zählte.
@@ -185,7 +191,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.27
+1.28
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1558,6 +1564,8 @@ import android.os.Bundle
  *  - ab 1.26 (API 12): Fehler „land“ = in diesem Land gesperrt (auch auf Deutsch erkannt), dazu „laender“ = Länder, in denen das Video frei ist
  *
  *  - ab 1.27: „hoehe“ ist überall die kurze Seite („1080p“ = 1920×1080 oder 1080×1920), „video“ enthält damit auch bei Shorts alle Größen bis 1080p
+ *
+ *  - ab 1.28: „streams“ nennt unter „videoHoch“ alles über 1080p (1440p, 4K, 8K; VP9 oder AV1) mit fertigem Manifest für den Player
  *
  * Antwort: Bundle mit "json" (siehe [Werk]). Läuft blockierend – AI Snip ruft im Hintergrund auf.
  */
@@ -3148,6 +3156,17 @@ object Werk {
             video.put(j)
         }
         o.put("video", video)
+
+        // 1.28: alles über 1080p für den Player, getrennt von „video“: ein älteres AI Snip nähme sonst von selbst 4K
+        val hoch = JSONArray()
+        info.videoOnlyStreams.filter { it.isUrl && zeilen(it) > 1080 }.forEach { s ->
+            val m = try { manifest(s.content, s.itagItem, s.deliveryMethod, dauer) } catch (_: Exception) { null } ?: return@forEach
+            hoch.put(
+                JSONObject().put("url", s.content).put("mime", s.format?.mimeType ?: "").put("hoehe", zeilen(s))
+                    .put("fps", s.fps).put("codec", s.codec ?: "").put("bitrate", s.bitrate).put("aufloesung", s.resolution ?: "").put("manifest", m)
+            )
+        }
+        o.put("videoHoch", hoch)
 
         // ⬇ 1.17: Alle Bildspuren für den Download (144p … 4K/8K) mit Größe – ohne Manifest, der Player nutzt weiter „video“
         val alle = JSONArray()
